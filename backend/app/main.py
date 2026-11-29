@@ -6,6 +6,13 @@ Docs: http://localhost:8000/docs
 
 import json
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# backend/.env holds secrets such as GEMINI_API_KEY (ignored by git); values
+# already set in the environment win, so tests and deployments can override them
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -15,6 +22,7 @@ from pydantic import ValidationError
 
 from .imaging import io as imgio
 from .imaging.ops import OPERATIONS, OperationError, run_pipeline
+from .assistant.api import router as assistant_router
 from .schemas import ExportRequest, FrameOperations, ProcessRequest, UploadResponse
 from .storage import store
 
@@ -44,6 +52,8 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+app.include_router(assistant_router)  # POST /assistant/chat, the "Ask AI" panel
 
 
 @app.get("/health")

@@ -195,6 +195,28 @@ export async function processFrame(frame, operations, { fast = false } = {}) {
   return blobToImageData(await r.blob());
 }
 
+// ---------- AI assistant ----------
+
+// Ask the "Ask AI" assistant. messages: [{ role: "user" | "assistant", text }],
+// the last one the new question. attach: "result" (the image after the
+// applied steps), "original", "file" (with `file`) or "none".
+// Returns { mode: "gemini" | "fallback", model, reply, suggestions, measurements, notice }.
+export async function askAssistant({ messages, attach = "none", imageId = null, operations = [], file = null, signal }) {
+  if (mode !== "server") throw new Error("The AI assistant needs the backend. Start it and reload the page.");
+  const form = new FormData();
+  form.append("payload", JSON.stringify({ messages, attach, image_id: imageId, operations }));
+  if (attach === "file" && file) form.append("file", file, file.name || "image");
+  let r;
+  try {
+    r = await fetch(`${API_URL}/assistant/chat`, { method: "POST", body: form, signal });
+  } catch (e) {
+    if (e?.name === "AbortError") throw e;
+    throw unreachable();
+  }
+  if (!r.ok) throw new Error(await errorMessage(r));
+  return r.json();
+}
+
 // ---------- mock mode (no backend running) ----------
 
 function decodeInBrowser(file) {

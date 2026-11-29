@@ -145,11 +145,18 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
    on the right (in .stage, so the sticky panel never covers them) */
 .work {
   --ease-out: cubic-bezier(0.22, 0.8, 0.24, 1);
-  display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 1rem; align-items: start;
+  --ai-width: 380px;
+  /* tools | images | Ask AI (0 wide until it opens) */
+  display: grid; grid-template-columns: 300px minmax(0, 1fr) 0px; gap: 1rem; align-items: start;
   transition: grid-template-columns 0.36s var(--ease-out);
 }
-.work.tools-closed { grid-template-columns: 56px minmax(0, 1fr); }
-.stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0; }
+.work.tools-closed { grid-template-columns: 56px minmax(0, 1fr) 0px; }
+.work.ai-open { grid-template-columns: 300px minmax(0, 1fr) var(--ai-width); }
+.work.tools-closed.ai-open { grid-template-columns: 56px minmax(0, 1fr) var(--ai-width); }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0;
+  transition: margin-right 0.36s var(--ease-out); }
+/* with Ask AI closed the images also take the gap before its empty column */
+.work:not(.ai-open) > .stage { margin-right: -1rem; }
 .bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 1rem; }
 
 /* The tools panel stays in view and scrolls on its own (scrollbar hidden,
@@ -229,7 +236,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .mode.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600; }
 
 /* Edit / Compare, above the sample strip */
-.view-switch { display: flex; gap: 0.35rem; margin: 0.8rem 0 0.2rem; }
+.view-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin: 0.8rem 0 0.2rem; }
+.view-switch { display: flex; gap: 0.35rem; }
 .view-switch button { padding: 0.35rem 0.9rem; }
 .view-switch button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600; }
 
@@ -416,4 +424,137 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 @media (max-width: 600px) {
   .pair { grid-template-columns: minmax(0, 1fr); }
   .app { padding: 0.8rem; }
+}
+
+/* ---------- Ask AI: the chat that slides in from the right of the Edit view ---------- */
+.ask-ai {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 0.45rem;
+  padding: 0.38rem 0.95rem 0.38rem 0.75rem; border-radius: 999px; font-weight: 600;
+  background: var(--panel); border-color: var(--line);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ask-ai:hover { border-color: #9b72f2; box-shadow: 0 0 0 3px rgba(155, 114, 242, 0.14); }
+.ask-ai.on { background: var(--accent-soft); border-color: var(--accent); }
+.sparkle { flex: 0 0 auto; display: block; }
+
+/* The column grows from 0 to --ai-width; the panel inside keeps its width and
+   sits at the right edge, so it is revealed from the right like a drawer. */
+.ai-panel {
+  position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1rem);
+  height: calc(100dvh - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  min-width: 0; overflow: hidden; display: flex; justify-content: flex-end;
+}
+.ai-inner {
+  flex: 0 0 var(--ai-width); width: var(--ai-width); height: 100%;
+  display: flex; flex-direction: column; padding: 0; overflow: hidden;
+  opacity: 0; transform: translateX(28px); visibility: hidden;
+  transition: opacity 0.16s ease, transform 0.3s var(--ease-out), visibility 0s 0.3s;
+}
+.ai-panel.open .ai-inner {
+  opacity: 1; transform: none; visibility: visible;
+  transition: opacity 0.28s ease 0.08s, transform 0.36s var(--ease-out), visibility 0s;
+}
+.ai-head { display: flex; align-items: center; gap: 0.25rem; padding: 0.7rem 0.6rem 0.6rem 1rem; border-bottom: 1px solid var(--line); }
+.ai-title { flex: 1; display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; }
+
+.ai-messages { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 1rem; scrollbar-width: thin; }
+.ai-empty { margin: auto 0; text-align: center; display: grid; justify-items: center; gap: 0.5rem; padding: 0 0.3rem; }
+.ai-empty h3 { margin: 0.2rem 0 0; font-size: 1.25rem; }
+.ai-starters { display: grid; gap: 0.4rem; width: 100%; margin-top: 0.6rem; }
+.ai-starters button { text-align: left; font-size: 0.86rem; padding: 0.55rem 0.75rem; border-radius: 12px; }
+
+.ai-msg { display: flex; gap: 0.55rem; min-width: 0; }
+.ai-msg.user { flex-direction: column; align-items: flex-end; gap: 0.35rem; }
+.ai-bubble {
+  max-width: 88%; padding: 0.55rem 0.85rem; border-radius: 16px 16px 4px 16px;
+  background: var(--accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem;
+}
+.ai-msg-thumb { max-width: 120px; max-height: 90px; border-radius: 10px; border: 1px solid var(--line); object-fit: cover; }
+.ai-avatar {
+  flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; background: linear-gradient(135deg, #4f8df7, #9b72f2 55%, #3fc1b0);
+}
+.ai-avatar.spinning { animation: ai-spin 1.6s linear infinite; }
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+.ai-answer { min-width: 0; flex: 1; font-size: 0.92rem; line-height: 1.5; }
+.ai-answer p { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.ai-answer ul, .ai-answer ol { margin: 0 0 0.5rem; padding-left: 1.2rem; }
+.ai-answer li { margin: 0.15rem 0; }
+.ai-answer code { font-size: 0.85em; padding: 0.05rem 0.3rem; border-radius: 4px; background: var(--paper); }
+.ai-msg.error .ai-answer p { color: var(--bad); }
+.ai-thinking-text { color: var(--muted); }
+.ai-dots span { animation: ai-blink 1.2s infinite both; }
+.ai-dots span:nth-child(2) { animation-delay: 0.2s; }
+.ai-dots span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes ai-blink { 0%, 80%, 100% { opacity: 0.2; } 40% { opacity: 1; } }
+.ai-elapsed { font-variant-numeric: tabular-nums; }
+.ai-answer .ai-source { font-size: 0.76rem; color: var(--muted); margin: 0.3rem 0 0; }
+
+.ai-suggestions { display: grid; gap: 0.5rem; margin: 0.4rem 0 0.2rem; }
+.ai-suggestion { border: 1px solid var(--line); border-radius: 10px; padding: 0.6rem 0.7rem; background: var(--paper); }
+.ai-suggestion-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.5rem; }
+.ai-params { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ai-answer .ai-suggestion p { font-size: 0.84rem; margin: 0.3rem 0 0.45rem; }
+.ai-open-tool { font-size: 0.82rem; padding: 0.3rem 0.7rem; border-color: var(--accent); color: var(--accent); background: transparent; }
+.ai-open-tool:hover:not(:disabled) { background: var(--accent-soft); }
+
+/* the input bar, shaped like Gemini's: + on the left, send on the right */
+.ai-composer { padding: 0.6rem 0.8rem 0.7rem; border-top: 1px solid var(--line); }
+.ai-attachment {
+  display: inline-flex; align-items: center; gap: 0.45rem; max-width: 100%;
+  margin: 0 0 0.45rem; padding: 0.25rem 0.3rem 0.25rem 0.25rem;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font-size: 0.8rem;
+}
+.ai-attachment img { width: 34px; height: 34px; object-fit: cover; border-radius: 7px; }
+.ai-attachment-icon { width: 34px; height: 34px; display: grid; place-items: center; color: var(--muted); }
+.ai-attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-attachment-x {
+  width: 1.5rem; height: 1.5rem; padding: 0; border-radius: 50%; border-color: transparent;
+  background: transparent; color: var(--muted); font-size: 1.05rem; line-height: 1;
+}
+.ai-attachment-x:hover { background: var(--panel); color: var(--ink); }
+.ai-bar {
+  display: flex; align-items: flex-end; gap: 0.35rem;
+  padding: 0.35rem; border-radius: 26px; background: var(--paper); border: 1px solid var(--line);
+  transition: border-color 0.15s ease;
+}
+.ai-bar:focus-within { border-color: var(--accent); }
+.ai-plus-wrap { position: relative; }
+.ai-plus, .ai-send {
+  flex: 0 0 auto; width: 2.4rem; height: 2.4rem; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; border-color: transparent; background: transparent;
+}
+.ai-plus:hover { background: var(--panel); }
+.ai-send { background: var(--accent); color: var(--accent-ink); }
+.ai-send:disabled { background: transparent; color: var(--muted); opacity: 0.6; }
+.ai-bar textarea {
+  flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink);
+  font: inherit; font-size: 0.95rem; line-height: 1.4; padding: 0.55rem 0.2rem; max-height: 140px;
+}
+.ai-menu {
+  position: absolute; bottom: calc(100% + 0.4rem); left: 0; z-index: 5; min-width: 200px;
+  display: grid; padding: 0.3rem; border-radius: 12px; background: var(--panel);
+  border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.ai-menu button {
+  display: flex; align-items: center; gap: 0.55rem; text-align: left;
+  border-color: transparent; background: transparent; padding: 0.5rem 0.6rem; font-size: 0.88rem;
+}
+.ai-menu button:hover { background: var(--paper); }
+.ai-privacy { font-size: 0.72rem; color: var(--muted); margin: 0.45rem 0.3rem 0; line-height: 1.35; }
+
+@media (max-width: 900px) {
+  /* stacked layout: the chat covers the screen from the right instead */
+  .work.ai-open, .work.tools-closed.ai-open { grid-template-columns: minmax(0, 1fr); }
+  .work:not(.ai-open) > .stage { margin-right: 0; }
+  .ai-panel {
+    position: fixed; inset: 0 0 0 auto; z-index: 40; width: min(var(--ai-width), 100vw); height: 100dvh;
+    pointer-events: none;
+  }
+  .ai-panel.open { pointer-events: auto; }
+  .ai-inner { flex-basis: 100%; width: 100%; border-radius: 0; transform: translateX(100%); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-inner, .ai-panel.open .ai-inner, .stage, .ask-ai { transition: none; }
+  .ai-avatar.spinning, .ai-dots span { animation: none; }
 }

@@ -13,6 +13,11 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+For the Ask AI assistant (optional), copy `.env.example` to `.env` and put
+your own free Gemini API key in it (Google AI Studio, API keys; no billing).
+`.env` is ignored by git: never commit a key. Without a key the assistant
+still works, answering from the image measurements only.
+
 ## Run
 
 ```bash
@@ -42,6 +47,7 @@ pytest
 | POST | `/process` | `{ image_id, operations: [{ type, params }] }` | `image/png` |
 | POST | `/process-frame` | multipart `file` (one camera frame, JPEG or PNG; max 8 MB) + `operations` (the same list as `/process`, as a JSON string) + optional `fast` (true: window filters use their OpenCV versions in `ops/fast.py`, same formulas, equal up to rounding) | `image/jpeg` |
 | POST | `/export` | `{ image_id, operations, format: png \| jpeg \| tiff, quality }` | file download |
+| POST | `/assistant/chat` | multipart `payload` (JSON: `{ messages: [{ role: user \| assistant, text }], attach: result \| original \| file \| none, image_id, operations }`) + optional `file` (when `attach` is `file`) | `{ mode: gemini \| fallback, model, reply, suggestions: [{ type, params, reason }], measurements, notice }` |
 
 | Group | Operation types and parameters |
 |-------|--------------------------------|
@@ -63,6 +69,19 @@ mean, so `a` then has no effect.
 `/process` always applies the full operation list to the stored original,
 so undo/redo only changes the list on the client.
 
+`/assistant/chat` (the Edit view's Ask AI panel) first measures the attached
+image in `assistant/diagnostics.py`: isolated black/white pixels
+(salt-and-pepper), the additive noise std (Immerkær's estimate in the flat
+areas, per channel), the Laplacian variance (blur), luma percentiles
+(contrast) and the most prominent Fourier peak (periodic stripes, with its
+D/D_max for `band_reject`). The image (at most 768 px) and these numbers go to
+Gemini, which may suggest only the tools above; every suggestion is checked
+against `schemas.py` and dropped if invalid. The models in `GEMINI_MODELS`
+are tried in order (rate limit, overload or timeout: the next one). If none
+answers, or no key is set, `assistant/fallback.py` answers from the
+measurements with fixed rules, marked as not AI. Nothing is stored; the
+browser sends the whole conversation each time.
+
 ## Structure
 
 ```
@@ -80,6 +99,12 @@ app/
       frequency.py   band-reject (40), band-pass (41), Wiener (44), Kalman smoother
       noise.py       salt-and-pepper (18), Poisson (19), gamma/speckle (20)-(21), quantization (22), Rayleigh (24), uniform (25), exponential (26)
       detection.py   line detection: G&W masks, SHT, PHT, LSD, EDLines, Hessian (Steger); edge detection (Sobel, Prewitt, Roberts, LoG, Canny); Harris corner detection
+  assistant/         Ask AI: POST /assistant/chat
+    api.py           the endpoint: attached image, measurements, Gemini or fallback
+    diagnostics.py   noise, impulse, blur, contrast and periodic-pattern measurements
+    catalog.py       the tool list for the prompt and the validation of suggestions, from schemas.py
+    gemini.py        Gemini client: model chain, system prompt, JSON answer
+    fallback.py      rule-based suggestions when no model answers
 tests/               unit and API tests
 ```
 
@@ -96,3 +121,7 @@ tests/               unit and API tests
   Default: `http://localhost:5173,http://127.0.0.1:5173`.
   Private network origins (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`, any
   port) are always allowed, so a new DHCP address needs no change here.
+- `GEMINI_API_KEY`: the Gemini key for Ask AI (in `backend/.env`).
+- `GEMINI_MODELS`: the model chain, tried in order.
+  Default: `gemini-3.6-flash,gemini-3.5-flash-lite`.
+- `GEMINI_TIMEOUT_S`: seconds to wait for one model. Default: 60.

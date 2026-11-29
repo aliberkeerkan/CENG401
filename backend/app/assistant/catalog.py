@@ -1,0 +1,94 @@
+"""The tool list the assistant may suggest, built from the request schemas.
+
+The model sees every operation with its parameters and their allowed ranges,
+taken from the Pydantic models in schemas.py, so a new operation shows up in
+the prompt without editing this file. Its suggestions are checked with the
+same schemas before they reach the browser: an unknown tool or an out-of-range
+value is dropped, never shown.
+"""
+
+import json
+import typing
+
+from pydantic import TypeAdapter, ValidationError
+
+from ..schemas import Operation
+
+# Tools the assistant never suggests: crop and resize need coordinates or
+# sizes chosen by the user, not by an image diagnosis.
+EXCLUDED = {"crop", "resize"}
+
+_OPERATION_ADAPTER = TypeAdapter(Operation)
+
+
+def _operation_models() -> dict[str, type]:
+    """operation type -> its params model, read from the Operation union."""
+    union = typing.get_args(Operation)[0]
+    models = {}
+    for op_model in typing.get_args(union):
+        op_type = typing.get_args(op_model.model_fields["type"].annotation)[0]
+        params = op_model.model_fields["params"].annotation
+        # "EmptyParams | None" and similar: keep the model, drop the None
+        args = [a for a in typing.get_args(params) if a is not type(None)]
+        models[op_type] = args[0] if args else params
+    return models
+
+
+PARAM_MODELS = {k: v for k, v in _operation_models().items() if k not in EXCLUDED}
+
+
+def _describe_field(name: str, schema: dict, required: bool) -> str:
+    kind = schema.get("type")
+    if "enum" in schema:
+        kind = " | ".join(json.dumps(v) for v in schema["enum"])
+    elif "const" in schema:
+        kind = json.dumps(schema["const"])
+    parts = [f"{name}: {kind or 'value'}"]
+    low = schema.get("minimum", schema.get("exclusiveMinimum"))
+    high = schema.get("maximum", schema.get("exclusiveMaximum"))
+    if low is not None or high is not None:
+        parts.append(f"range [{low}, {high}]")
+    if "default" in schema:
+        parts.append(f"default {json.dumps(schema['default'])}")
+    elif required:
+        parts.append("required")
+    text = ", ".join(parts)
+    if schema.get("description"):
+        text += f" ({schema['description']})"
+    return text
+
+
+def catalog_text() -> str:
+    """One block per tool, for the system prompt."""
+    blocks = []
+    for op_type, model in PARAM_MODELS.items():
+        schema = model.model_json_schema()
+        props = schema.get("properties", {})
+        required = set(schema.get("required", []))
+        doc = (model.__doc__ or "").strip().splitlines()[0] if model.__doc__ else ""
+        lines = [f"- {op_type}" + (f": {doc}" if doc else "")]
+        for name, prop in props.items():
+            if name == "seed":
+                continue  # the platform picks the noise pattern
+            if "anyOf" in prop:  # Optional fields
+                prop = {**next((p for p in prop["anyOf"] if p.get("type") != "null"), {}),
+                        **{k: v for k, v in prop.items() if k != "anyOf"}}
+            if "$ref" in prop:
+                ref = prop["$ref"].split("/")[-1]
+                prop = {**schema.get("$defs", {}).get(ref, {}), **{k: v for k, v in prop.items() if k != "$ref"}}
+            lines.append("    " + _describe_field(name, prop, name in required))
+        if not props:
+            lines.append("    (no parameters)")
+        blocks.append("\n".join(lines))
+    return "\n".join(blocks)
+
+
+def validate_suggestion(op_type: str, params: dict) -> dict | None:
+    """The operation as {type, params} if it is valid, otherwise None."""
+    if op_type not in PARAM_MODELS or not isinstance(params, dict):
+        return None
+    try:
+        op = _OPERATION_ADAPTER.validate_python({"type": op_type, "params": params})
+    except ValidationError:
+        return None
+    return {"type": op_type, "params": op.params.model_dump(exclude={"seed"})}

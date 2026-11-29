@@ -1,0 +1,219 @@
+"""The "Ask AI" assistant: measurements, the tool catalog, the fallback and
+POST /assistant/chat. No test calls Gemini: the key is cleared and the model
+call is replaced, so the suite runs offline and spends no quota."""
+
+import io
+import json
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.assistant import gemini
+from app.assistant.catalog import catalog_text, validate_suggestion
+from app.assistant.diagnostics import measure
+from app.assistant.fallback import suggest
+from app.main import app
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def no_gemini_key(monkeypatch):
+    """backend/.env may hold a real key; tests must never use it."""
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+
+def scene(h=192, w=256):
+    """A smooth test picture: gradients and a few soft blobs, no noise."""
+    yy, xx = np.mgrid[:h, :w].astype(np.float64)
+    base = 60 + 120 * (xx / w) + 30 * np.sin(yy / 23.0)
+    blob = 50 * np.exp(-(((xx - w * 0.6) ** 2 + (yy - h * 0.4) ** 2) / (2 * 25.0 ** 2)))
+    gray = np.clip(base + blob, 0, 255)
+    return np.repeat(gray[..., None], 3, axis=-1)
+
+
+def with_salt_pepper(rgb, p=0.04, seed=1):
+    rng = np.random.default_rng(seed)
+    u = rng.random(rgb.shape[:2])
+    out = rgb.copy()
+    out[u < p / 2] = 0
+    out[(u >= p / 2) & (u < p)] = 255
+    return out
+
+
+def with_gaussian(rgb, sigma=10.0, seed=2):
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0, sigma, rgb.shape[:2])[..., None]
+    return np.clip(rgb + noise, 0, 255)
+
+
+def png(rgb):
+    buf = io.BytesIO()
+    Image.fromarray(np.clip(rgb + 0.5, 0, 255).astype(np.uint8)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def chat(payload, file=None):
+    files = {"file": ("x.png", file, "image/png")} if file is not None else None
+    return client.post("/assistant/chat", data={"payload": json.dumps(payload)}, files=files)
+
+
+# ---------- measurements ----------
+
+def test_clean_scene_measures_clean():
+    m = measure(scene())
+    assert m["impulse_ratio"] < 0.001
+    assert m["noise_sigma"] < 3
+    # a noise-free image may show a prominent spike, but it is invisibly small
+    assert m["periodic_peak"] < 25 or m["periodic_amplitude"] < 2
+
+
+def test_salt_pepper_is_measured_as_impulses():
+    m = measure(with_salt_pepper(scene(), p=0.04))
+    assert 0.02 < m["impulse_ratio"] < 0.06
+    assert m["pepper_ratio"] > 0 and m["salt_ratio"] > 0
+
+
+def test_white_background_is_not_salt():
+    """Large flat white areas are image content, not impulse noise."""
+    rgb = scene()
+    rgb[:, :100] = 255
+    assert measure(rgb)["impulse_ratio"] < 0.001
+
+
+def test_noise_sigma_tracks_added_gaussian_noise():
+    m = measure(with_gaussian(scene(), sigma=10))
+    assert 7 < m["noise_sigma"] < 13
+
+
+def test_stripes_give_a_periodic_peak():
+    rgb = scene()
+    yy = np.arange(rgb.shape[0])[:, None, None]
+    m = measure(np.clip(rgb + 25 * np.sin(2 * np.pi * 0.2 * yy), 0, 255))
+    assert m["periodic_peak"] > 25 and 20 < m["periodic_amplitude"] < 30
+    assert 0.1 < m["periodic_peak_radius"] < 0.9
+
+
+def test_blur_lowers_blur_score():
+    import cv2
+    sharp = scene()
+    sharp[60:120, 80:160] = 230  # a hard-edged square
+    blurred = cv2.GaussianBlur(sharp, (0, 0), 4)
+    assert measure(blurred)["blur_score"] < measure(sharp)["blur_score"] / 5
+
+
+# ---------- catalog ----------
+
+def test_catalog_lists_tools_with_ranges_but_not_crop():
+    text = catalog_text()
+    assert "- median" in text and "size: integer, range [3, 15]" in text
+    assert "- crop" not in text and "- resize" not in text
+    assert "seed" not in text
+
+
+def test_validate_suggestion_accepts_valid_and_drops_invalid():
+    assert validate_suggestion("median", {"size": 5}) == {"type": "median", "params": {"size": 5}}
+    assert validate_suggestion("median", {"size": 4}) is None  # even window
+    assert validate_suggestion("median", {"size": 99}) is None  # out of range
+    assert validate_suggestion("magic_ai_filter", {}) is None  # unknown tool
+    assert validate_suggestion("crop", {"x": 0, "y": 0, "width": 2, "height": 2}) is None  # excluded
+    noise = validate_suggestion("salt_pepper_noise", {"p_pepper": 0.1, "p_salt": 0.1})
+    assert noise is not None and "seed" not in noise["params"]
+
+
+# ---------- rule-based fallback ----------
+
+def test_fallback_suggests_median_for_salt_pepper():
+    findings, suggestions = suggest(measure(with_salt_pepper(scene())))
+    assert suggestions[0]["type"] == "median"
+    assert any("salt-and-pepper" in f for f in findings)
+
+
+def test_fallback_suggests_wiener_for_gaussian_noise():
+    _, suggestions = suggest(measure(with_gaussian(scene(), sigma=12)))
+    assert suggestions[0]["type"] == "denoise_gaussian"
+    assert 8 < suggestions[0]["params"]["noise_std"] < 16
+
+
+def test_fallback_suggestions_are_valid_operations():
+    for rgb in (scene(), with_salt_pepper(scene()), with_gaussian(scene())):
+        for s in suggest(measure(rgb))[1]:
+            assert validate_suggestion(s["type"], s["params"]) is not None
+
+
+# ---------- POST /assistant/chat ----------
+
+def test_chat_without_key_answers_from_measurements():
+    r = chat({"messages": [{"role": "user", "text": "Which filter?"}], "attach": "file"},
+             file=png(with_salt_pepper(scene())))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["mode"] == "fallback" and body["notice"]
+    assert body["suggestions"][0]["type"] == "median"
+    assert body["measurements"]["impulse_ratio"] > 0.01
+
+
+def test_chat_attaches_the_current_result(monkeypatch):
+    """attach=result: the measurements are of the image after the applied steps."""
+    up = client.post("/upload", files={"file": ("a.png", png(scene()), "image/png")}).json()
+    ops = [{"type": "salt_pepper_noise", "params": {"p_pepper": 0.03, "p_salt": 0.03}}]
+    r = chat({"messages": [{"role": "user", "text": "?"}], "attach": "result",
+              "image_id": up["image_id"], "operations": ops})
+    assert r.status_code == 200 and r.json()["measurements"]["impulse_ratio"] > 0.02
+    r = chat({"messages": [{"role": "user", "text": "?"}], "attach": "original", "image_id": up["image_id"]})
+    assert r.json()["measurements"]["impulse_ratio"] < 0.001
+
+
+def test_chat_uses_gemini_and_drops_invalid_suggestions(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    seen = {}
+
+    def fake_ask(messages, image_jpeg, measurements):
+        seen.update(messages=messages, image=image_jpeg, m=measurements)
+        return {"reply": "Salt-and-pepper noise; use a median.", "model": "fake-model", "suggestions": [
+            {"type": "median", "params": {"size": 3}, "reason": "removes impulses"},
+            {"type": "median", "params": {"size": 4}, "reason": "even window, invalid"},
+            {"type": "deep_denoiser", "params": {}, "reason": "not a platform tool"},
+        ]}
+
+    monkeypatch.setattr(gemini, "ask", fake_ask)
+    history = [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hello"},
+               {"role": "user", "text": "Which filter?"}]
+    r = chat({"messages": history, "attach": "file"}, file=png(with_salt_pepper(scene())))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["mode"] == "gemini" and body["model"] == "fake-model"
+    assert [s["type"] for s in body["suggestions"]] == ["median"]
+    assert len(seen["messages"]) == 3 and seen["image"][:2] == b"\xff\xd8"  # a JPEG was sent
+    assert seen["m"]["impulse_ratio"] > 0.01
+
+
+def test_chat_falls_back_when_no_model_answers(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def busy(*_):
+        raise gemini.AssistantUnavailable("No Gemini model answered (fake: 503).")
+
+    monkeypatch.setattr(gemini, "ask", busy)
+    r = chat({"messages": [{"role": "user", "text": "?"}], "attach": "file"}, file=png(with_gaussian(scene())))
+    body = r.json()
+    assert body["mode"] == "fallback" and "503" in body["notice"]
+    assert body["suggestions"][0]["type"] == "denoise_gaussian"
+
+
+def test_chat_without_image_and_without_key():
+    r = chat({"messages": [{"role": "user", "text": "What is a median filter?"}]})
+    body = r.json()
+    assert r.status_code == 200 and body["mode"] == "fallback"
+    assert body["suggestions"] == [] and body["measurements"] is None
+
+
+def test_chat_rejects_bad_payloads():
+    assert chat({"messages": [{"role": "assistant", "text": "x"}]}).status_code == 422
+    assert chat({"messages": [{"role": "user", "text": "x"}], "attach": "result"}).status_code == 422
+    assert chat({"messages": [{"role": "user", "text": "x"}], "attach": "file"}).status_code == 422
+    assert chat({"messages": []}).status_code == 422
+    r = client.post("/assistant/chat", data={"payload": "not json"})
+    assert r.status_code == 422

@@ -9,6 +9,7 @@ import { BUILTIN_SAMPLES } from "./builtinSamples.js";
 import { applyOp, sampleImage, gaussianKernel, rgbRange } from "./imageOps.js";
 import ComparePanel from "./Compare.jsx";
 import CameraPanel from "./Camera.jsx";
+import AssistantPanel, { SparkleIcon } from "./Assistant.jsx";
 
 // Tool definitions. `heavy` tools get a short delay before the preview is
 // computed so dragging a slider stays smooth. `backendOnly` tools are not
@@ -1234,6 +1235,8 @@ export default function App() {
   // direction of the last move in the tools panel, for the slide animation
   const [navDir, setNavDir] = useState("");
   const [toolsOpen, setToolsOpen] = useState(true);
+  // the "Ask AI" chat, sliding in from the right of the Edit view
+  const [aiOpen, setAiOpen] = useState(false);
   const [tool, setTool] = useState(null);
   const [params, setParams] = useState({});
   const [preview, setPreview] = useState(null);
@@ -1459,6 +1462,27 @@ export default function App() {
     closeTool();
   }
 
+  // "Open tool" on an AI suggestion: open the tool in the tools panel with the
+  // suggested values (kept inside the sliders' range and step); the user
+  // sees the formula and the preview, and applies it or not
+  function openSuggestion(s) {
+    const cat = CATEGORIES.find((c) => c.tools.includes(s.type));
+    const spec = TOOLS[s.type];
+    if (!cat || !spec) return;
+    const p = { ...defaultParams(s.type, committed), ...s.params };
+    for (const sl of spec.sliders || []) {
+      if (typeof p[sl.key] !== "number") continue;
+      const stepped = Math.round((p[sl.key] - sl.min) / sl.step) * sl.step + sl.min;
+      p[sl.key] = Math.min(sl.max, Math.max(sl.min, +stepped.toFixed(6)));
+    }
+    setToolsOpen(true);
+    if (category !== cat.id) setNavDir("forward");
+    setCategory(cat.id);
+    setTool(s.type);
+    setParams(p);
+    setDirty(true);
+  }
+
   function selectTool(t) {
     setTool(t);
     setParams(defaultParams(t, committed));
@@ -1587,14 +1611,22 @@ export default function App() {
         </span>
       </header>
 
-      <div className="view-switch" role="tablist" aria-label="View">
-        <button type="button" role="tab" aria-selected={view === "edit"}
-          className={view === "edit" ? "on" : ""} onClick={() => setView("edit")}>Edit</button>
-        <button type="button" role="tab" aria-selected={view === "compare"}
-          className={view === "compare" ? "on" : ""}
-          onClick={() => setView("compare")}>Compare</button>
-        <button type="button" role="tab" aria-selected={view === "camera"}
-          className={view === "camera" ? "on" : ""} onClick={() => setView("camera")}>Camera</button>
+      <div className="view-row">
+        <div className="view-switch" role="tablist" aria-label="View">
+          <button type="button" role="tab" aria-selected={view === "edit"}
+            className={view === "edit" ? "on" : ""} onClick={() => setView("edit")}>Edit</button>
+          <button type="button" role="tab" aria-selected={view === "compare"}
+            className={view === "compare" ? "on" : ""}
+            onClick={() => setView("compare")}>Compare</button>
+          <button type="button" role="tab" aria-selected={view === "camera"}
+            className={view === "camera" ? "on" : ""} onClick={() => setView("camera")}>Camera</button>
+        </div>
+        {view === "edit" && original && (
+          <button type="button" className={"ask-ai" + (aiOpen ? " on" : "")} onClick={() => setAiOpen((o) => !o)}
+            aria-expanded={aiOpen} title={aiOpen ? "Close Ask AI" : "Ask AI which tool fits this image"}>
+            <SparkleIcon size={17} className="gradient" /> Ask AI
+          </button>
+        )}
       </div>
 
       {view !== "camera" && <SampleCarousel
@@ -1668,7 +1700,7 @@ export default function App() {
           />
         </main>
       ) : (
-        <main className={"work" + (toolsOpen ? "" : " tools-closed")}>
+        <main className={"work" + (toolsOpen ? "" : " tools-closed") + (aiOpen ? " ai-open" : "")}>
           <aside ref={toolsRef} className={"tools panel" + (toolsOpen ? "" : " closed")} aria-label="Tools">
             <div className="tools-head">
               <button type="button" className="icon-btn" onClick={() => setToolsOpen((o) => !o)}
@@ -1788,6 +1820,18 @@ export default function App() {
             </section>
 
           </div>
+
+          <AssistantPanel
+            open={aiOpen}
+            onClose={() => setAiOpen(false)}
+            imageId={imageId}
+            ops={ops}
+            committed={committed}
+            original={original}
+            tools={TOOLS}
+            onOpenTool={openSuggestion}
+            backend={backend}
+          />
         </main>
       )}
 
