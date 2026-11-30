@@ -275,9 +275,16 @@ const TOOLS = {
       { key: "octaves", min: 1, max: 6, step: 1, name: "Octaves", methods: ["kaze", "akaze", "surf"] },
       { key: "octave_layers", min: 1, max: 8, step: 1, name: "Sub-levels per octave", methods: ["kaze", "akaze"] },
       { key: "surf_layers", min: 1, max: 6, step: 1, name: "Searched filter sizes per octave", methods: ["surf"] },
-      { key: "max_keypoints", min: 10, max: 2000, step: 10, name: "Keypoints to draw (strongest)", methods: ["kaze", "akaze", "surf"] },
+      { key: "scale_factor", min: 1.01, max: 2, step: 0.01, digits: 2, name: "Pyramid scale factor", methods: ["orb"] },
+      { key: "n_levels", min: 1, max: 16, step: 1, name: "Pyramid levels", methods: ["orb"] },
+      { key: "fast_threshold", min: 0, max: 255, step: 1, name: "FAST intensity threshold", methods: ["orb"] },
+      { key: "contrast_threshold", min: 0.001, max: 0.2, step: 0.001, digits: 3, name: "C (contrast threshold)", methods: ["sift"] },
+      { key: "edge_threshold", min: 1, max: 100, step: 1, name: "r (edge threshold; larger keeps more)", methods: ["sift"] },
+      { key: "sift_sigma", min: 0.5, max: 5, step: 0.1, name: "σ₀ (Gaussian at octave 0)", methods: ["sift"] },
+      { key: "sift_octave_layers", min: 1, max: 8, step: 1, name: "Layers per octave (SIFT)", methods: ["sift"] },
+      { key: "max_keypoints", min: 10, max: 2000, step: 10, name: "Keypoints to draw (strongest)", methods: ["kaze", "akaze", "orb", "sift", "surf"] },
     ],
-    describe: "Scale-invariant keypoints, no machine learning. Each circle is one keypoint: its radius follows the scale, the red line its orientation, and the colour the octave (green, blue, yellow, magenta, cyan, orange).",
+    describe: "Classical keypoint detectors, no machine learning. Each circle is one keypoint: its radius follows the scale, the red line its orientation, and the colour the octave (green, blue, yellow, magenta, cyan, orange).",
   },
 };
 
@@ -446,11 +453,19 @@ const EDGE_METHODS = {
 const KEYPOINT_METHODS = {
   kaze: {
     short: "KAZE", label: "KAZE",
-    hint: "Alcantarilla et al. (2012), OpenCV. Builds a nonlinear scale space: diffusion smooths inside regions but stops at edges, so detail is kept at coarse scales. Keypoints are maxima of the scale-normalised determinant of the Hessian. Accurate, the slowest of the three.",
+    hint: "Alcantarilla et al. (2012), OpenCV. Builds a nonlinear scale space: diffusion smooths inside regions but stops at edges, so detail is kept at coarse scales. Keypoints are maxima of the scale-normalised determinant of the Hessian. Accurate, but computationally expensive.",
   },
   akaze: {
     short: "AKAZE", label: "Accelerated-KAZE",
     hint: "Alcantarilla et al. (2013), OpenCV. The same nonlinear scale space as KAZE, solved with Fast Explicit Diffusion, and the same Hessian detector: similar keypoints, many times faster. A common choice for real-time matching.",
+  },
+  orb: {
+    short: "ORB", label: "Oriented FAST and Rotated BRIEF",
+    hint: "Rublee et al. (2011), OpenCV. Detects FAST corners in an image pyramid, ranks them by Harris or FAST response and finds orientation from intensity-centroid moments. A fast multiscale detector, but not the same scale-space model as SIFT. Usually the lighter choice for Camera.",
+  },
+  sift: {
+    short: "SIFT", label: "Scale-Invariant Feature Transform",
+    hint: "Lowe (2004), OpenCV. Finds 3-D extrema of a Difference-of-Gaussian scale space, removes weak and edge-like responses and assigns a dominant gradient orientation. OpenCV chooses the octave count from the image size. More computationally demanding than ORB on live frames.",
   },
   surf: {
     short: "SURF", label: "SURF (Fast-Hessian)",
@@ -560,6 +575,8 @@ function defaultParams(tool, img) {
     case "keypoint_detection": return {
       method: "akaze", show: "image", style: "rich",
       threshold: 0.001, octave_layers: 4, diffusivity: "pm_g2",
+      scale_factor: 1.2, n_levels: 8, fast_threshold: 20, score_type: "harris",
+      contrast_threshold: 0.04, edge_threshold: 10, sift_sigma: 1.6, sift_octave_layers: 3,
       hessian_threshold: 400, surf_layers: 2,
       octaves: 4, upright: false, max_keypoints: 500,
     };
@@ -750,6 +767,14 @@ function formulaTex(tool, params, img) {
         // octave 0's filter sizes; the outer two only bound the search
         const sizes = Array.from({ length: params.surf_layers + 2 }, (_, i) => 3 * (2 * (i + 1) + 1)).join(",\\,");
         return `\\begin{aligned} \\det H&=D_{xx}D_{yy}-(0.9\\,D_{xy})^{2}\\ge ${params.hessian_threshold}\\\\ L&=${sizes},\\ldots,\\quad s=1.2\\,L/9\\\\ &\\text{max of its 26 neighbours in }(x,y,L) \\end{aligned}`;
+      }
+      if (params.method === "orb") {
+        const score = params.score_type === "harris" ? "Harris" : "FAST";
+        return `\\begin{aligned} I_l&:\\ \\text{scale }${fmt(params.scale_factor, 2)}^{-l},\\quad l=0,\\ldots,${params.n_levels - 1}\\\\ \\mathrm{FAST}(I_l)&:\\ T_F=${params.fast_threshold},\\quad \\mathrm{score}=\\text{${score}}\\\\ m_{pq}&=\\sum_{x,y}x^p y^q I(x,y),\\quad \\theta=\\operatorname{atan2}(m_{01},m_{10}) \\end{aligned}`;
+      }
+      if (params.method === "sift") {
+        const c = Number(params.contrast_threshold), layers = params.sift_octave_layers;
+        return `\\begin{aligned} D(x,y,\\sigma)&=L(x,y,k\\sigma)-L(x,y,\\sigma),\\quad \\text{3-D extrema}\\\\ C_{\\mathrm{eff}}&=C/s=${fmt(c, 3)}/${layers}=${fmt(c / layers, 4)},\\quad |D(\\hat{x})|\\ge C_{\\mathrm{eff}}\\\\ \\frac{\\operatorname{tr}(H)^2}{\\det H}&<\\frac{(r+1)^2}{r},\\quad r=${params.edge_threshold},\\ \\sigma_0=${fmt(params.sift_sigma, 1)} \\end{aligned}`;
       }
       const g = {
         pm_g1: "g=\\exp\\bigl(-|\\nabla L_\\sigma|^{2}/k^{2}\\bigr)",
@@ -1030,7 +1055,7 @@ function opLabel(op) {
     case "denoise_exponential": return `Remove exponential, σ_η = ${fmt(p.noise_std, 0)}, ${p.size}×${p.size}`;
     case "denoise_gamma": return `Remove Gamma, ${p.size}×${p.size}`;
     case "corner_detection": return `Corner detection (Harris)${p.show === "response" ? ", response map" : ""}`;
-    case "keypoint_detection": return `Keypoints (${KEYPOINT_METHODS[p.method]?.short || p.method})${p.upright ? ", upright" : ""}${p.show === "response" ? ", det H map" : ""}`;
+    case "keypoint_detection": return `Keypoints (${KEYPOINT_METHODS[p.method]?.short || p.method})${p.upright && !["orb", "sift"].includes(p.method) ? ", upright" : ""}${p.show === "response" ? ", det H map" : ""}`;
     case "line_detection": return `Line detection (${LINE_METHODS[p.method]?.short || p.method})${p.show === "hough" ? ", Hough space" : ""}`;
     case "edge_detection": {
       const name = EDGE_METHODS[p.method]?.short || "Canny";
@@ -1199,8 +1224,11 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
             {Object.entries(KEYPOINT_METHODS).map(([k, m]) => (
               <button key={k} type="button" role="tab" aria-selected={params.method === k}
                 className={"mode" + (params.method === k ? " on" : "")}
-                // the det H view exists only for SURF
-                onClick={() => setParams({ ...params, method: k, show: k === "surf" ? params.show : "image" })}>
+                // det H is SURF-only; ORB and SIFT always compute orientation
+                onClick={() => setParams({
+                  ...params, method: k, show: k === "surf" ? params.show : "image",
+                  upright: ["orb", "sift"].includes(k) ? false : params.upright,
+                })}>
                 {m.short}
               </button>
             ))}
@@ -1220,7 +1248,16 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
               <option value="points">Dots</option>
             </select>
           </label>
-          {params.method !== "surf" && (
+          {params.method === "orb" && (
+            <label className="select inline">
+              <span>Keypoint score</span>
+              <select value={params.score_type} onChange={(e) => setParams({ ...params, score_type: e.target.value })}>
+                <option value="harris">Harris response (default)</option>
+                <option value="fast">FAST response (faster)</option>
+              </select>
+            </label>
+          )}
+          {["kaze", "akaze"].includes(params.method) && (
             <label className="select inline">
               <span>Diffusivity g</span>
               <select value={params.diffusivity} onChange={(e) => setParams({ ...params, diffusivity: e.target.value })}>
@@ -1231,11 +1268,13 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
               </select>
             </label>
           )}
-          <label className="check">
-            <input type="checkbox" checked={params.upright}
-              onChange={(e) => setParams({ ...params, upright: e.target.checked })} />
-            Upright: skip the orientation{params.method === "surf" ? " (U-SURF)" : ""}, faster
-          </label>
+          {!["orb", "sift"].includes(params.method) && (
+            <label className="check">
+              <input type="checkbox" checked={params.upright}
+                onChange={(e) => setParams({ ...params, upright: e.target.checked })} />
+              Upright: skip the orientation{params.method === "surf" ? " (U-SURF)" : ""}, faster
+            </label>
+          )}
         </>
       )}
       {tool === "edge_detection" && (

@@ -1,7 +1,8 @@
-"""Keypoint detection: KAZE, AKAZE (OpenCV) and the project's own SURF."""
+"""Keypoint detection: KAZE, AKAZE, ORB, SIFT (OpenCV) and the project's own SURF."""
 
 import io
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -30,6 +31,19 @@ def _blobs_rgb():
     for (cx, cy), s, a in zip(BLOB_CENTRES, (4, 7, 9, 5), (120, -100, 110, -90)):
         g += a * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * s * s))
     return np.repeat(np.clip(g, 0, 255)[..., None], 3, axis=2)
+
+
+def _corners_rgb():
+    """Asymmetric rectangles: meaningful FAST corners for ORB, not only blobs."""
+    g = np.full((256, 320), 35.0)
+    for x, y, w, h, value in (
+        (35, 35, 75, 65, 220), (150, 30, 110, 75, 190),
+        (55, 150, 95, 70, 200), (205, 155, 70, 65, 215),
+    ):
+        g[y:y + h, x:x + w] = value
+    g[52:82, 53:91] = 70
+    g[172:202, 225:255] = 65
+    return np.repeat(g[..., None], 3, axis=2)
 
 
 # ---------- SURF building blocks ----------
@@ -152,15 +166,96 @@ def test_keypoint_detection_draws_on_the_dimmed_image(method):
     assert np.all(features.keypoint_detection(flat, method=method) == 60)
 
 
+# ---------- ORB and SIFT ----------
+
+def test_orb_finds_rectangle_corners_and_is_deterministic():
+    rgb = _corners_rgb()
+    kps = features.detect_keypoints(rgb, method="orb")
+    assert len(kps) >= 4
+    assert kps == features.detect_keypoints(rgb, method="orb")
+    assert all(0 <= k.angle < 360 for k in kps)
+    corners = ((35, 35), (110, 35), (35, 100), (110, 100),
+               (150, 30), (260, 30), (150, 105), (260, 105))
+    hits = sum(any(np.hypot(k.x - x, k.y - y) < 12 for k in kps) for x, y in corners)
+    assert hits >= 3
+
+
+def test_sift_finds_all_blob_centres_and_is_deterministic():
+    rgb = _blobs_rgb()
+    kps = features.detect_keypoints(rgb, method="sift")
+    assert len(kps) >= 4
+    assert kps == features.detect_keypoints(rgb, method="sift")
+    assert all(0 <= k.angle < 360 for k in kps)
+    for cx, cy in BLOB_CENTRES:
+        assert min(np.hypot(k.x - cx, k.y - cy) for k in kps) < 3
+
+
+def test_orb_parameters_match_a_direct_opencv_detector():
+    rgb = _corners_rgb()
+    kps = features.detect_keypoints(
+        rgb, method="orb", scale_factor=1.3, n_levels=5, fast_threshold=10,
+        score_type="fast", max_keypoints=80,
+    )
+    det = cv2.ORB_create(nfeatures=80, scaleFactor=1.3, nlevels=5,
+                         fastThreshold=10, scoreType=cv2.ORB_FAST_SCORE)
+    raw = det.detect(features._to_u8(features.luma(rgb)), None)
+    expected = features._strongest(
+        [features.Keypoint(k.pt[0], k.pt[1], k.size, k.angle, k.response, k.octave) for k in raw], 80,
+    )
+    assert raw and kps == expected
+
+
+def test_sift_parameters_match_a_direct_opencv_detector():
+    rgb = _blobs_rgb()
+    kps = features.detect_keypoints(
+        rgb, method="sift", contrast_threshold=0.02, edge_threshold=8,
+        sift_sigma=1.4, sift_octave_layers=4, max_keypoints=80,
+    )
+    det = cv2.SIFT_create(nfeatures=80, nOctaveLayers=4, contrastThreshold=0.02,
+                          edgeThreshold=8, sigma=1.4)
+    raw = det.detect(features._to_u8(features.luma(rgb)), None)
+    expected = []
+    for k in raw:
+        octave = k.octave & 0xFF
+        if octave >= 128:
+            octave -= 256
+        expected.append(features.Keypoint(k.pt[0], k.pt[1], k.size, k.angle, k.response, octave))
+    assert raw and kps == features._strongest(expected, 80)
+
+
+@pytest.mark.parametrize("packed,expected", [(0, 0), (2, 2), (0x7F, 127), (0x80, -128), (0xFF, -1), (-1, -1)])
+def test_sift_packed_octave_is_decoded_as_a_signed_byte(packed, expected):
+    assert features._sift_octave(packed) == expected
+
+
+@pytest.mark.parametrize("method", ["orb", "sift"])
+def test_orb_sift_limit_drawing_flat_images_and_upright_validation(method):
+    rgb = _corners_rgb() if method == "orb" else _blobs_rgb()
+    limited = features.detect_keypoints(rgb, method=method, max_keypoints=7)
+    assert 0 < len(limited) <= 7
+    responses = [k.response for k in limited]
+    assert responses == sorted(responses, reverse=True)
+    for style in ("rich", "points"):
+        out = features.keypoint_detection(rgb, method=method, style=style, max_keypoints=100)
+        dimmed = np.floor(rgb * features.DIM + 0.5)
+        assert out.shape == rgb.shape and out.dtype == np.float64
+        assert (out != dimmed).any() and (out == dimmed).mean() > 0.5
+    flat = np.full((60, 80, 3), 100.0)
+    assert features.detect_keypoints(flat, method=method) == []
+    assert np.all(features.keypoint_detection(flat, method=method) == 60)
+    with pytest.raises(OperationError, match="upright is not supported"):
+        features.detect_keypoints(rgb, method=method, upright=True)
+
+
 def test_response_view_is_surf_only_and_shows_det():
     rgb = _blobs_rgb()
     out = features.keypoint_detection(rgb, method="surf", show="response", hessian_threshold=50)
     assert out.shape == rgb.shape and out.max() == 255
-    for method in ("kaze", "akaze"):
+    for method in ("kaze", "akaze", "orb", "sift"):
         with pytest.raises(OperationError):
             features.keypoint_detection(rgb, method=method, show="response")
     with pytest.raises(OperationError):
-        features.keypoint_detection(rgb, method="sift")
+        features.keypoint_detection(rgb, method="unknown")
 
 
 # ---------- through the API ----------
@@ -182,6 +277,9 @@ def test_keypoint_detection_through_api():
         {},
         {"method": "kaze", "threshold": 0.0005, "diffusivity": "charbonnier"},
         {"method": "akaze", "upright": True, "style": "points"},
+        {"method": "orb", "scale_factor": 1.3, "n_levels": 6, "fast_threshold": 15, "score_type": "fast"},
+        {"method": "sift", "contrast_threshold": 0.02, "edge_threshold": 8,
+         "sift_sigma": 1.4, "sift_octave_layers": 3},
         {"method": "surf", "show": "response", "hessian_threshold": 50, "surf_layers": 3},
     ):
         body = {"image_id": image_id, "operations": [{"type": "keypoint_detection", "params": params}]}
@@ -192,8 +290,24 @@ def test_keypoint_detection_through_api():
         assert np.array_equal(_decode(r), _decode(exported))
 
     bad = [
-        {"method": "sift"},
+        {"method": "unknown"},
         {"method": "kaze", "show": "response"},
+        {"method": "orb", "show": "response"},
+        {"method": "sift", "show": "response"},
+        {"method": "orb", "upright": True},
+        {"method": "sift", "upright": True},
+        {"method": "orb", "scale_factor": 1},
+        {"method": "orb", "n_levels": 0},
+        {"method": "orb", "n_levels": 17},
+        {"method": "orb", "fast_threshold": -1},
+        {"method": "orb", "fast_threshold": 256},
+        {"method": "orb", "score_type": "unknown"},
+        {"method": "sift", "contrast_threshold": 0},
+        {"method": "sift", "contrast_threshold": 1.1},
+        {"method": "sift", "edge_threshold": 0},
+        {"method": "sift", "sift_sigma": 0.4},
+        {"method": "sift", "sift_octave_layers": 0},
+        {"method": "sift", "sift_octave_layers": 9},
         {"threshold": 0},
         {"threshold": 0.2},
         {"octaves": 0},
@@ -216,7 +330,7 @@ def test_keypoint_detection_on_camera_frames():
     arr = _blobs_rgb().astype(np.uint8)
     buf = io.BytesIO()
     Image.fromarray(arr).save(buf, format="JPEG", quality=90)
-    for method in ("kaze", "akaze", "surf"):
+    for method in ("kaze", "akaze", "orb", "sift", "surf"):
         ops = json.dumps([{"type": "keypoint_detection", "params": {"method": method}}])
         r = client.post("/process-frame", files={"file": ("f.jpg", buf.getvalue(), "image/jpeg")},
                         data={"operations": ops, "fast": "true"})
