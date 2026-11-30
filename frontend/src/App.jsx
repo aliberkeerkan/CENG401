@@ -267,6 +267,18 @@ const TOOLS = {
     ],
     describe: "Harris–Stephens corner detector. Sobel gradients form a Gaussian-smoothed 2 × 2 matrix; positive local maxima of R are marked in green. Quality is relative to the strongest response, so it adapts to image contrast.",
   },
+  keypoint_detection: {
+    label: "Keypoint detection", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "threshold", min: 0.0001, max: 0.01, step: 0.0001, digits: 4, name: "T (detector response)", methods: ["kaze", "akaze"] },
+      { key: "hessian_threshold", min: 10, max: 5000, step: 10, name: "T (det H)", methods: ["surf"] },
+      { key: "octaves", min: 1, max: 6, step: 1, name: "Octaves", methods: ["kaze", "akaze", "surf"] },
+      { key: "octave_layers", min: 1, max: 8, step: 1, name: "Sub-levels per octave", methods: ["kaze", "akaze"] },
+      { key: "surf_layers", min: 1, max: 6, step: 1, name: "Searched filter sizes per octave", methods: ["surf"] },
+      { key: "max_keypoints", min: 10, max: 2000, step: 10, name: "Keypoints to draw (strongest)", methods: ["kaze", "akaze", "surf"] },
+    ],
+    describe: "Scale-invariant keypoints, no machine learning. Each circle is one keypoint: its radius follows the scale, the red line its orientation, and the colour the octave (green, blue, yellow, magenta, cyan, orange).",
+  },
 };
 
 // The tools panel first lists these groups (the plan's feature groups,
@@ -301,7 +313,7 @@ const CATEGORIES = [
   },
   {
     id: "advanced", label: "Advanced tools",
-    tools: ["line_detection", "edge_detection", "corner_detection"],
+    tools: ["line_detection", "edge_detection", "corner_detection", "keypoint_detection"],
   },
 ];
 
@@ -430,6 +442,22 @@ const EDGE_METHODS = {
   },
 };
 
+// Keypoint detectors: button label, the full name and a short explanation.
+const KEYPOINT_METHODS = {
+  kaze: {
+    short: "KAZE", label: "KAZE",
+    hint: "Alcantarilla et al. (2012), OpenCV. Builds a nonlinear scale space: diffusion smooths inside regions but stops at edges, so detail is kept at coarse scales. Keypoints are maxima of the scale-normalised determinant of the Hessian. Accurate, the slowest of the three.",
+  },
+  akaze: {
+    short: "AKAZE", label: "Accelerated-KAZE",
+    hint: "Alcantarilla et al. (2013), OpenCV. The same nonlinear scale space as KAZE, solved with Fast Explicit Diffusion, and the same Hessian detector: similar keypoints, many times faster. A common choice for real-time matching.",
+  },
+  surf: {
+    short: "SURF", label: "SURF (Fast-Hessian)",
+    hint: "Bay et al. (2008), written in this project with NumPy (OpenCV's SURF is patented and missing from its pip builds). Box filters on an integral image approximate the Hessian at any scale for the same cost; maxima of det H over x, y and scale are refined to sub-pixel. Orientation from Haar wavelets in a sliding 60° window.",
+  },
+};
+
 // tools not implemented in imageOps.js: preview comes from the backend and
 // the tool is disabled while the backend is offline
 const BACKEND_ONLY = new Set(
@@ -480,7 +508,7 @@ const PREVIEW_ON_OPEN = new Set([
 
 // these recompute only when Apply is pressed, never on a slider change.
 // Applying the same one again replaces the last step instead of stacking.
-const APPLY_ONLY = new Set(["line_detection", "edge_detection", "corner_detection"]);
+const APPLY_ONLY = new Set(["line_detection", "edge_detection", "corner_detection", "keypoint_detection"]);
 
 function defaultParams(tool, img) {
   const w = img ? img.width : 1, h = img ? img.height : 1;
@@ -528,6 +556,12 @@ function defaultParams(tool, img) {
     case "denoise_quantization": return { sigma: 1 };
     case "corner_detection": return {
       show: "image", sigma: 1, k: 0.04, quality: 0.01, nms_size: 5, max_corners: 200,
+    };
+    case "keypoint_detection": return {
+      method: "akaze", show: "image", style: "rich",
+      threshold: 0.001, octave_layers: 4, diffusivity: "pm_g2",
+      hessian_threshold: 400, surf_layers: 2,
+      octaves: 4, upright: false, max_keypoints: 500,
     };
     case "line_detection": return {
       method: "sht", show: "image",
@@ -711,6 +745,21 @@ function formulaTex(tool, params, img) {
       return `\\begin{aligned} \\hat{f}&=\\exp\\!\\Bigl(\\frac{1}{mn}\\sum_{S_{xy}}\\ln\\bigl(g+\\varepsilon\\bigr)\\Bigr)\\\\ S_{xy}&=${win} \\end{aligned}`;
     case "corner_detection":
       return `\\begin{aligned} M&=G_${fmt(params.sigma, 1)}*\\begin{bmatrix}I_x^2&I_xI_y\\\\I_xI_y&I_y^2\\end{bmatrix}\\\\ R&=\\det(M)-${fmt(params.k, 2)}\\,\\operatorname{tr}(M)^2\\\\ R&\\ge ${fmt(params.quality, 2)}\\max(R_+),\\quad \\mathrm{NMS}:\\ ${params.nms_size}\\times${params.nms_size} \\end{aligned}`;
+    case "keypoint_detection": {
+      if (params.method === "surf") {
+        // octave 0's filter sizes; the outer two only bound the search
+        const sizes = Array.from({ length: params.surf_layers + 2 }, (_, i) => 3 * (2 * (i + 1) + 1)).join(",\\,");
+        return `\\begin{aligned} \\det H&=D_{xx}D_{yy}-(0.9\\,D_{xy})^{2}\\ge ${params.hessian_threshold}\\\\ L&=${sizes},\\ldots,\\quad s=1.2\\,L/9\\\\ &\\text{max of its 26 neighbours in }(x,y,L) \\end{aligned}`;
+      }
+      const g = {
+        pm_g1: "g=\\exp\\bigl(-|\\nabla L_\\sigma|^{2}/k^{2}\\bigr)",
+        pm_g2: "g=1/\\bigl(1+|\\nabla L_\\sigma|^{2}/k^{2}\\bigr)",
+        weickert: "g=1-\\exp\\bigl(-3.315\\,k^{8}/|\\nabla L_\\sigma|^{8}\\bigr)",
+        charbonnier: "g=1/\\sqrt{1+|\\nabla L_\\sigma|^{2}/k^{2}}",
+      }[params.diffusivity];
+      const solver = params.method === "kaze" ? "AOS" : "FED";
+      return `\\begin{aligned} \\partial_t L&=\\operatorname{div}(g\\,\\nabla L)\\quad\\text{(${solver})}\\\\ ${g.replace("=", "&=")}\\\\ \\sigma^{2}(L_{xx}L_{yy}-L_{xy}^{2})&\\ge T=${fmt(params.threshold, 4)} \\end{aligned}`;
+    }
     case "line_detection": {
       const canny = `\\text{edges}&=\\mathrm{Canny}\\bigl(G_{${fmt(params.sigma, 1)}}*f,\\;T_{L}=${params.canny_low},\\;T_{H}=${params.canny_high}\\bigr)`;
       switch (params.method) {
@@ -981,6 +1030,7 @@ function opLabel(op) {
     case "denoise_exponential": return `Remove exponential, σ_η = ${fmt(p.noise_std, 0)}, ${p.size}×${p.size}`;
     case "denoise_gamma": return `Remove Gamma, ${p.size}×${p.size}`;
     case "corner_detection": return `Corner detection (Harris)${p.show === "response" ? ", response map" : ""}`;
+    case "keypoint_detection": return `Keypoints (${KEYPOINT_METHODS[p.method]?.short || p.method})${p.upright ? ", upright" : ""}${p.show === "response" ? ", det H map" : ""}`;
     case "line_detection": return `Line detection (${LINE_METHODS[p.method]?.short || p.method})${p.show === "hough" ? ", Hough space" : ""}`;
     case "edge_detection": {
       const name = EDGE_METHODS[p.method]?.short || "Canny";
@@ -1077,6 +1127,7 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
   };
 
   const formatSlider = (s, value) =>
+    s.digits != null ? fmt(value, s.digits) :
     s.key === "size" || s.key === "s_max" ? `${value} × ${value}` : s.step < 1 ? fmt(value, s.step < 0.1 ? 2 : 1) : value;
   // the largest d depends on the window: d < mn
   const sliderMax = (s) => (tool === "alpha_trimmed_mean" && s.key === "d"
@@ -1140,6 +1191,51 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
               </select>
             </label>
           )}
+        </>
+      )}
+      {tool === "keypoint_detection" && (
+        <>
+          <div className="mode-row" role="tablist" aria-label="Keypoint detection method">
+            {Object.entries(KEYPOINT_METHODS).map(([k, m]) => (
+              <button key={k} type="button" role="tab" aria-selected={params.method === k}
+                className={"mode" + (params.method === k ? " on" : "")}
+                // the det H view exists only for SURF
+                onClick={() => setParams({ ...params, method: k, show: k === "surf" ? params.show : "image" })}>
+                {m.short}
+              </button>
+            ))}
+          </div>
+          <p className="hint">{KEYPOINT_METHODS[params.method].hint}</p>
+          <label className="select inline">
+            <span>Show</span>
+            <select value={params.show} onChange={(e) => setParams({ ...params, show: e.target.value })}>
+              <option value="image">Keypoints on the image</option>
+              {params.method === "surf" && <option value="response">Keypoints on det H (first octave)</option>}
+            </select>
+          </label>
+          <label className="select inline">
+            <span>Draw as</span>
+            <select value={params.style} onChange={(e) => setParams({ ...params, style: e.target.value })}>
+              <option value="rich">Circles: scale and orientation</option>
+              <option value="points">Dots</option>
+            </select>
+          </label>
+          {params.method !== "surf" && (
+            <label className="select inline">
+              <span>Diffusivity g</span>
+              <select value={params.diffusivity} onChange={(e) => setParams({ ...params, diffusivity: e.target.value })}>
+                <option value="pm_g1">Perona–Malik g₁</option>
+                <option value="pm_g2">Perona–Malik g₂</option>
+                <option value="weickert">Weickert</option>
+                <option value="charbonnier">Charbonnier</option>
+              </select>
+            </label>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={params.upright}
+              onChange={(e) => setParams({ ...params, upright: e.target.checked })} />
+            Upright: skip the orientation{params.method === "surf" ? " (U-SURF)" : ""}, faster
+          </label>
         </>
       )}
       {tool === "edge_detection" && (
@@ -1350,7 +1446,7 @@ export default function App() {
   useEffect(() => {
     if (!committed) return;
     clearTimeout(timer.current);
-    // line, edge and corner detection run only from Apply, not from the sliders
+    // line, edge, corner and keypoint detection run only from Apply, not from the sliders
     if (APPLY_ONLY.has(tool)) {
       previewReq.current += 1;
       setPreview(null);

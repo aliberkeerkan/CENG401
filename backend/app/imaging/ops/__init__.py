@@ -13,7 +13,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import basic, detection, filters, frequency, geometry, noise
+from . import basic, detection, features, filters, frequency, geometry, noise
 from . import fast as fast_ops
 from .geometry import OperationError
 
@@ -63,6 +63,7 @@ OPERATIONS: dict[str, OpSpec] = {
     "line_detection": OpSpec(detection.line_detection),
     "edge_detection": OpSpec(detection.edge_detection),
     "corner_detection": OpSpec(detection.corner_detection),
+    "keypoint_detection": OpSpec(features.keypoint_detection),
 }
 
 

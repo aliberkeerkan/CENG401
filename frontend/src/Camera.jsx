@@ -32,13 +32,16 @@ export const CAMERA_GROUPS = [
     tools: ["denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
       "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma"],
   },
-  { id: "advanced", label: "Advanced tools", tools: ["line_detection", "edge_detection", "corner_detection"] },
+  {
+    id: "advanced", label: "Advanced tools",
+    tools: ["line_detection", "edge_detection", "corner_detection", "keypoint_detection"],
+  },
 ];
 
-// Detection tools draw on their result (red lines, edges, green circles).
+// Detection tools draw on their result (red lines, edges, circles).
 // A detection tool therefore replaces detection steps at the end of the
 // chain instead of running on their drawing.
-const DETECTION = new Set(["line_detection", "edge_detection", "corner_detection"]);
+const DETECTION = new Set(["line_detection", "edge_detection", "corner_detection", "keypoint_detection"]);
 
 function withoutTrailingDetection(chain) {
   let end = chain.length;
