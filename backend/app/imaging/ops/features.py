@@ -1,6 +1,6 @@
-"""Advanced tools: scale-invariant keypoint detectors, no ML.
+"""Advanced tools: classical keypoint detectors, no ML.
 
-Keypoint detection offers three methods, chosen with `method`:
+Keypoint detection offers five methods, chosen with `method`:
 
   kaze   KAZE (Alcantarilla, Bartoli & Davison 2012, OpenCV): a nonlinear
          scale space built with additive operator splitting, so diffusion
@@ -9,6 +9,12 @@ Keypoint detection offers three methods, chosen with `method`:
   akaze  Accelerated-KAZE (Alcantarilla, Nuevo & Bartoli 2013, OpenCV): the
          same nonlinear scale space solved with Fast Explicit Diffusion,
          many times faster; the same Hessian detector.
+  orb    Oriented FAST and Rotated BRIEF (Rublee et al. 2011, OpenCV):
+         FAST corners in an image pyramid, ranked by Harris or FAST response,
+         with orientation from intensity-centroid moments.
+  sift   Scale-Invariant Feature Transform (Lowe 2004, OpenCV): extrema of a
+         Difference-of-Gaussian scale space, refined in 3-D and filtered by
+         contrast and edge response; orientation from local gradients.
   surf   SURF (Bay, Ess, Tuytelaars & Van Gool 2008), written here with NumPy:
          the Fast-Hessian detector on an integral image. The second
          derivatives of a Gaussian are approximated by box filters
@@ -39,7 +45,7 @@ from scipy.ndimage import maximum_filter as _max_filter
 from .basic import L, luma
 from .geometry import OperationError
 
-METHODS = ("kaze", "akaze", "surf")
+METHODS = ("kaze", "akaze", "orb", "sift", "surf")
 DIFFUSIVITY = {
     "pm_g1": cv2.KAZE_DIFF_PM_G1,
     "pm_g2": cv2.KAZE_DIFF_PM_G2,
@@ -297,18 +303,69 @@ def opencv_keypoints(gray: np.ndarray, method: str, threshold: float, octaves: i
             for k in kps]
 
 
+# ---------- ORB and SIFT (OpenCV) ----------
+
+def orb_keypoints(gray: np.ndarray, scale_factor: float = 1.2, n_levels: int = 8,
+                  fast_threshold: int = 20, score_type: str = "harris",
+                  max_keypoints: int = 500) -> list[Keypoint]:
+    """Multiscale FAST keypoints with ORB orientation; no descriptors needed."""
+    scores = {"harris": cv2.ORB_HARRIS_SCORE, "fast": cv2.ORB_FAST_SCORE}
+    if score_type not in scores:
+        raise OperationError(f"Unknown ORB score type: {score_type}")
+    det = cv2.ORB_create(nfeatures=int(max_keypoints), scaleFactor=float(scale_factor),
+                         nlevels=int(n_levels), fastThreshold=int(fast_threshold),
+                         scoreType=scores[score_type])
+    try:
+        kps = det.detect(_to_u8(gray), None)
+    except cv2.error as e:
+        raise OperationError(f"ORB could not run on this image: {e.err}") from e
+    return [Keypoint(k.pt[0], k.pt[1], k.size, k.angle, k.response, k.octave) for k in kps]
+
+
+def _sift_octave(packed: int) -> int:
+    """Unpack the signed octave stored in the low byte of a SIFT KeyPoint."""
+    octave = packed & 0xFF
+    return octave - 256 if octave >= 128 else octave
+
+
+def sift_keypoints(gray: np.ndarray, contrast_threshold: float = 0.04,
+                   edge_threshold: float = 10, sift_sigma: float = 1.6,
+                   sift_octave_layers: int = 3, max_keypoints: int = 500) -> list[Keypoint]:
+    """SIFT DoG extrema and gradient orientation; octave count is automatic."""
+    det = cv2.SIFT_create(nfeatures=int(max_keypoints), nOctaveLayers=int(sift_octave_layers),
+                          contrastThreshold=float(contrast_threshold),
+                          edgeThreshold=float(edge_threshold), sigma=float(sift_sigma))
+    try:
+        kps = det.detect(_to_u8(gray), None)
+    except cv2.error as e:
+        raise OperationError(f"SIFT could not run on this image: {e.err}") from e
+    return [Keypoint(k.pt[0], k.pt[1], k.size, k.angle, k.response, _sift_octave(k.octave))
+            for k in kps]
+
+
 # ---------- the operation ----------
 
 def detect_keypoints(rgb: np.ndarray, method: str = "akaze", threshold: float = 0.001,
                      hessian_threshold: float = 400, octaves: int = 4, octave_layers: int = 4,
                      surf_layers: int = 2, diffusivity: str = "pm_g2",
-                     upright: bool = False, max_keypoints: int = 500) -> list[Keypoint]:
+                     upright: bool = False, max_keypoints: int = 500,
+                     scale_factor: float = 1.2, n_levels: int = 8, fast_threshold: int = 20,
+                     score_type: str = "harris", contrast_threshold: float = 0.04,
+                     edge_threshold: float = 10, sift_sigma: float = 1.6,
+                     sift_octave_layers: int = 3) -> list[Keypoint]:
     """The max_keypoints strongest keypoints of the luma of rgb."""
     if method not in METHODS:
         raise OperationError(f"Unknown keypoint method: {method}")
+    if upright and method in ("orb", "sift"):
+        raise OperationError(f"upright is not supported for {method.upper()}; its orientation is always computed.")
     gray = luma(rgb)
     if method == "surf":
         kps = surf_keypoints(gray, hessian_threshold, octaves, surf_layers, upright)
+    elif method == "orb":
+        kps = orb_keypoints(gray, scale_factor, n_levels, fast_threshold, score_type, max_keypoints)
+    elif method == "sift":
+        kps = sift_keypoints(gray, contrast_threshold, edge_threshold, sift_sigma,
+                             sift_octave_layers, max_keypoints)
     else:
         kps = opencv_keypoints(gray, method, threshold, octaves, octave_layers, diffusivity, upright)
     return _strongest(kps, max_keypoints)
@@ -338,17 +395,27 @@ def keypoint_detection(rgb: np.ndarray, method: str = "akaze", show: str = "imag
                        hessian_threshold: float = 400, octaves: int = 4,
                        octave_layers: int = 4, surf_layers: int = 2,
                        diffusivity: str = "pm_g2", upright: bool = False,
-                       max_keypoints: int = 500) -> np.ndarray:
-    """Detects KAZE, AKAZE or SURF keypoints and draws them. See the module
-    docstring for the methods."""
+                       max_keypoints: int = 500, scale_factor: float = 1.2,
+                       n_levels: int = 8, fast_threshold: int = 20,
+                       score_type: str = "harris", contrast_threshold: float = 0.04,
+                       edge_threshold: float = 10, sift_sigma: float = 1.6,
+                       sift_octave_layers: int = 3) -> np.ndarray:
+    """Detects KAZE, AKAZE, ORB, SIFT or SURF keypoints and draws them. See the
+    module docstring for the methods."""
     if show not in ("image", "response"):
         raise OperationError(f"Unknown keypoint view: {show}")
     if show == "response" and method != "surf":
         raise OperationError("The det(H) view is only available for SURF.")
     if style not in ("rich", "points"):
         raise OperationError(f"Unknown keypoint style: {style}")
-    kps = detect_keypoints(rgb, method, threshold, hessian_threshold, octaves, octave_layers,
-                           surf_layers, diffusivity, upright, max_keypoints)
+    kps = detect_keypoints(
+        rgb, method, threshold, hessian_threshold, octaves, octave_layers,
+        surf_layers, diffusivity, upright, max_keypoints,
+        scale_factor=scale_factor, n_levels=n_levels, fast_threshold=fast_threshold,
+        score_type=score_type, contrast_threshold=contrast_threshold,
+        edge_threshold=edge_threshold, sift_sigma=sift_sigma,
+        sift_octave_layers=sift_octave_layers,
+    )
     if show == "response":
         det = np.maximum(surf_response(luma(rgb), surf_layers), 0)
         # det is in squared grey levels: its square root has image-like contrast

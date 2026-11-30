@@ -271,12 +271,12 @@ class CornerDetectionParams(BaseModel):
 
 
 class KeypointDetectionParams(BaseModel):
-    """Scale-invariant keypoints: KAZE, AKAZE (OpenCV) or SURF (own Fast-Hessian), no ML.
+    """Classical keypoints: KAZE, AKAZE, ORB, SIFT (OpenCV) or SURF (own Fast-Hessian), no ML.
 
     Every field has a default; each method reads only its own fields.
     """
 
-    method: Literal["kaze", "akaze", "surf"] = "akaze"
+    method: Literal["kaze", "akaze", "orb", "sift", "surf"] = "akaze"
     show: Literal["image", "response"] = Field(
         default="image",
         description="Keypoints over the dimmed image, or over SURF's det(H) map (SURF only)",
@@ -290,18 +290,33 @@ class KeypointDetectionParams(BaseModel):
     diffusivity: Literal["pm_g1", "pm_g2", "weickert", "charbonnier"] = Field(
         default="pm_g2", description="Conductance function g of the nonlinear diffusion (KAZE / AKAZE)",
     )
+    # ORB
+    scale_factor: float = Field(default=1.2, gt=1, le=2, description="Pyramid decimation ratio (ORB)")
+    n_levels: int = Field(default=8, ge=1, le=16, description="Pyramid levels (ORB)")
+    fast_threshold: int = Field(default=20, ge=0, le=255, description="FAST intensity threshold (ORB)")
+    score_type: Literal["harris", "fast"] = Field(
+        default="harris", description="Response used to rank keypoints (ORB)",
+    )
+    # SIFT; three layers per octave is Lowe's default, unlike KAZE / AKAZE above
+    contrast_threshold: float = Field(default=0.04, gt=0, le=1, description="Weak-keypoint filter (SIFT)")
+    edge_threshold: float = Field(default=10, gt=0, le=100, description="Edge-like keypoint filter; larger keeps more (SIFT)")
+    sift_sigma: float = Field(default=1.6, ge=0.5, le=5, description="Gaussian sigma at octave 0 (SIFT)")
+    sift_octave_layers: int = Field(default=3, ge=1, le=8, description="Layers per octave (SIFT)")
     # SURF
     hessian_threshold: float = Field(default=400, ge=0, le=100000, description="Minimum det(H_approx) (SURF)")
     surf_layers: int = Field(default=2, ge=1, le=6, description="Searched filter sizes per octave (SURF)")
-    # all methods
-    octaves: int = Field(default=4, ge=1, le=6, description="Number of octaves")
-    upright: bool = Field(default=False, description="Skip the orientation (U-SURF, upright KAZE / AKAZE)")
+    # KAZE, AKAZE and SURF only; SIFT derives its octave count from the image size
+    octaves: int = Field(default=4, ge=1, le=6, description="Number of octaves (KAZE / AKAZE / SURF)")
+    upright: bool = Field(default=False, description="Skip the orientation (U-SURF, upright KAZE / AKAZE only)")
+    # Also passed as OpenCV nfeatures for ORB / SIFT, so there is one maximum control
     max_keypoints: int = Field(default=500, ge=1, le=5000, description="Strongest keypoints drawn")
 
     @model_validator(mode="after")
     def consistent(self):
         if self.show == "response" and self.method != "surf":
             raise ValueError("The det(H) view is only available for SURF.")
+        if self.upright and self.method in ("orb", "sift"):
+            raise ValueError(f"upright is not supported for {self.method.upper()}; its orientation is always computed.")
         return self
 
 
