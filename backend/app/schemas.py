@@ -270,6 +270,41 @@ class CornerDetectionParams(BaseModel):
         return v
 
 
+class KeypointDetectionParams(BaseModel):
+    """Scale-invariant keypoints: KAZE, AKAZE (OpenCV) or SURF (own Fast-Hessian), no ML.
+
+    Every field has a default; each method reads only its own fields.
+    """
+
+    method: Literal["kaze", "akaze", "surf"] = "akaze"
+    show: Literal["image", "response"] = Field(
+        default="image",
+        description="Keypoints over the dimmed image, or over SURF's det(H) map (SURF only)",
+    )
+    style: Literal["rich", "points"] = Field(
+        default="rich", description="Circles sized by scale with an orientation line, or dots",
+    )
+    # KAZE and AKAZE
+    threshold: float = Field(default=0.001, gt=0, le=0.1, description="Detector response threshold (KAZE / AKAZE)")
+    octave_layers: int = Field(default=4, ge=1, le=8, description="Sub-levels per octave (KAZE / AKAZE)")
+    diffusivity: Literal["pm_g1", "pm_g2", "weickert", "charbonnier"] = Field(
+        default="pm_g2", description="Conductance function g of the nonlinear diffusion (KAZE / AKAZE)",
+    )
+    # SURF
+    hessian_threshold: float = Field(default=400, ge=0, le=100000, description="Minimum det(H_approx) (SURF)")
+    surf_layers: int = Field(default=2, ge=1, le=6, description="Searched filter sizes per octave (SURF)")
+    # all methods
+    octaves: int = Field(default=4, ge=1, le=6, description="Number of octaves")
+    upright: bool = Field(default=False, description="Skip the orientation (U-SURF, upright KAZE / AKAZE)")
+    max_keypoints: int = Field(default=500, ge=1, le=5000, description="Strongest keypoints drawn")
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.show == "response" and self.method != "surf":
+            raise ValueError("The det(H) view is only available for SURF.")
+        return self
+
+
 class CropOp(BaseModel):
     type: Literal["crop"]
     params: CropParams
@@ -445,6 +480,11 @@ class CornerDetectionOp(BaseModel):
     params: CornerDetectionParams
 
 
+class KeypointDetectionOp(BaseModel):
+    type: Literal["keypoint_detection"]
+    params: KeypointDetectionParams
+
+
 class GrayscaleOp(BaseModel):
     type: Literal["grayscale"]
     params: EmptyParams | None = None
@@ -470,7 +510,7 @@ Operation = Annotated[
         BandRejectOp, BandPassOp, WienerOp, KalmanOp,
         DenoiseSaltPepperOp, DenoiseUniformOp, DenoiseQuantizationOp, DenoisePoissonOp,
         DenoiseGaussianOp, DenoiseRayleighOp, DenoiseExponentialOp, DenoiseGammaOp,
-        LineDetectionOp, EdgeDetectionOp, CornerDetectionOp,
+        LineDetectionOp, EdgeDetectionOp, CornerDetectionOp, KeypointDetectionOp,
     ],
     Field(discriminator="type"),
 ]
