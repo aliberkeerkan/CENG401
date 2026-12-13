@@ -13,7 +13,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import basic, detection, features, filters, frequency, geometry, noise
+from . import basic, color, detection, features, filters, frequency, geometry, noise
 from . import fast as fast_ops
 from .geometry import OperationError
 
@@ -64,6 +64,7 @@ OPERATIONS: dict[str, OpSpec] = {
     "edge_detection": OpSpec(detection.edge_detection),
     "corner_detection": OpSpec(detection.corner_detection),
     "keypoint_detection": OpSpec(features.keypoint_detection),
+    "color_space": OpSpec(color.color_space),
 }
 
 
@@ -75,6 +76,8 @@ def run_pipeline(rgb: np.ndarray, alpha: np.ndarray | None, operations: list,
     channel too; intensity operations and filters leave it unchanged.
     With fast=True (the live camera) the window filters use the OpenCV
     versions in fast.py: the same formulas, equal up to rounding.
+    A step with apply_to "y" or "v" works on the YCbCr luma or the HSV value
+    only and keeps the colour (color.apply_on_channel).
     """
     out = rgb.astype(np.float64)
     a = alpha.astype(np.float64) if alpha is not None else None
@@ -86,7 +89,11 @@ def run_pipeline(rgb: np.ndarray, alpha: np.ndarray | None, operations: list,
             out, a = both[..., :3], both[..., 3]
         else:
             fn = fast_ops.FAST.get(op.type, spec.fn) if fast else spec.fn
-            out = fn(out, **params)
+            target = getattr(op, "apply_to", "rgb")
+            if target == "rgb":
+                out = fn(out, **params)
+            else:
+                out = color.apply_on_channel(out, target, lambda img: fn(img, **params))
     return out, (np.clip(a, 0, 255).astype(np.uint8) if a is not None else None)
 
 

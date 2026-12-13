@@ -230,6 +230,13 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .tool { text-align: left; padding: 0.45rem 0.6rem; font-size: 0.86rem; }
 .tool.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600; }
 
+/* "Apply to": RGB, the YCbCr luma Y or the HSV value V */
+.apply-to { margin-top: 1rem; padding-top: 0.7rem; border-top: 1px dashed var(--line); }
+.apply-to-label { font-size: 0.88rem; }
+.apply-to .mode-row { margin-top: 0.35rem; }
+/* the extra lines of the formula when a tool works on Y or V */
+.formula-apply-to { display: block; margin-top: 0.45rem; padding-top: 0.45rem; border-top: 1px dotted var(--line); font-size: 0.92em; }
+
 /* one-click method switch, e.g. the five edge detectors */
 .mode-row { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.8rem; }
 .mode { padding: 0.3rem 0.6rem; font-size: 0.82rem; }

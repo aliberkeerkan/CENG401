@@ -118,7 +118,7 @@ function ToolPicker({ n, value, groups, tools, onChange }) {
 
 function CompareCard({
   panel, groups, imageId, ops, backend, baseImage, watched,
-  tools, ToolControls, opParams, opLabel, ImageCanvas, onTool, onParams, onRemove, onShow, onImage,
+  tools, ToolControls, makeOp, opLabel, ImageCanvas, onTool, onParams, onRemove, onShow, onImage,
 }) {
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -141,7 +141,7 @@ function CompareCard({
     const timer = setTimeout(async () => {
       try {
         const out = await processImage(imageId, [
-          ...ops, { type: panel.tool, params: opParams(panel.tool, panel.params) },
+          ...ops, makeOp(panel.tool, panel.params),
         ]);
         if (id !== req.current) return;
         setResult(out);
@@ -155,7 +155,7 @@ function CompareCard({
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [imageId, ops, panel.tool, panel.params, offline, opParams]);
+  }, [imageId, ops, panel.tool, panel.params, offline, makeOp]);
 
   useEffect(() => {
     onImage(panel.id, {
@@ -199,7 +199,7 @@ function CompareCard({
 
 export default function ComparePanel({
   imageId, baseImage, ops, backend,
-  tools, categories, defaultParams, opParams, ToolControls, opLabel, ImageCanvas, onFeature,
+  tools, categories, defaultParams, makeOp, ToolControls, opLabel, ImageCanvas, onFeature,
 }) {
   const nextId = useRef(1);
   const groups = categories
@@ -303,7 +303,7 @@ export default function ComparePanel({
         {ordered.map((p) => (
           <CompareCard key={p.id} panel={p} groups={groups} imageId={imageId} ops={ops} backend={backend}
             baseImage={baseImage} watched={watch === p.id} tools={tools} ToolControls={ToolControls}
-            opParams={opParams} opLabel={opLabel} ImageCanvas={ImageCanvas}
+            makeOp={makeOp} opLabel={opLabel} ImageCanvas={ImageCanvas}
             onTool={chooseTool} onParams={setParams} onRemove={remove} onShow={show} onImage={remember} />
         ))}
 

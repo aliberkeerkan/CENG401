@@ -13,7 +13,7 @@ const WINDOW_LIMIT = 7;
 
 // The tools the camera offers, by category.
 export const CAMERA_GROUPS = [
-  { id: "basic", label: "Basic tools", tools: ["grayscale", "brightness", "contrast", "gaussian_blur", "sharpen"] },
+  { id: "basic", label: "Basic tools", tools: ["grayscale", "color_space", "brightness", "contrast", "gaussian_blur", "sharpen"] },
   {
     id: "noise", label: "Noise",
     tools: ["salt_pepper_noise", "quantization_noise", "uniform_noise", "rayleigh_noise",
@@ -50,10 +50,10 @@ function withoutTrailingDetection(chain) {
 }
 
 // The chain plus the tool being adjusted on top of it.
-function frameOps(chain, tool, params, neutral, opParams) {
+function frameOps(chain, tool, params, neutral, makeOp) {
   if (neutral) return chain;
   const base = DETECTION.has(tool) ? withoutTrailingDetection(chain) : chain;
-  return [...base, { type: tool, params: opParams(tool, params) }];
+  return [...base, makeOp(tool, params)];
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -93,7 +93,7 @@ const freshSeeds = (ops) => ops.map((op) => (
 ));
 
 export default function CameraPanel({
-  tools, defaultParams, opParams, isNeutral, opLabel, ToolControls, Formula, TexBits, icons, backend,
+  tools, defaultParams, opParams, makeOp, isNeutral, opLabel, ToolControls, Formula, TexBits, icons, backend,
   toolsOpen, setToolsOpen,
 }) {
   const [devices, setDevices] = useState([]);
@@ -213,7 +213,7 @@ export default function CameraPanel({
         try {
           if (!drawVideoFrame(videoRef.current, grab, MAX_SIDE)) { await sleep(30); continue; }
           const s = live.current;
-          const ops = frameOps(s.chain, s.tool, s.params, s.neutral, opParams);
+          const ops = frameOps(s.chain, s.tool, s.params, s.neutral, makeOp);
           const out = await processFrame(await canvasToJpeg(grab), freshSeeds(ops), { fast: true });
           if (!alive) break;
           const view = viewRef.current;
@@ -263,7 +263,7 @@ export default function CameraPanel({
 
   function addToChain() {
     if (live.current.neutral) return;
-    setChain((c) => frameOps(c, tool, params, false, opParams));
+    setChain((c) => frameOps(c, tool, params, false, makeOp));
     setParams(defaultParams(tool, null));
   }
 

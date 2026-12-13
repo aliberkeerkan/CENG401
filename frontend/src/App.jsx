@@ -246,6 +246,11 @@ const TOOLS = {
     ],
     describe: "Classic line detectors, no machine learning. The method works on the gray levels; the lines are drawn in red over the dimmed colour image, or over what the detector sees.",
   },
+  color_space: {
+    label: "Color spaces", heavy: true, backendOnly: true,
+    sliders: [],
+    describe: "Shows one channel of HSV or YCbCr (Gonzalez–Woods, Ch. 6): as a gray image, in false colour (H, Cb, Cr), or as its Fourier spectrum. Y carries the detail; Cb and Cr are smooth, which is why JPEG stores them at half resolution.",
+  },
   edge_detection: {
     label: "Edge detection", heavy: true, backendOnly: true,
     sliders: [
@@ -293,7 +298,7 @@ const TOOLS = {
 const CATEGORIES = [
   {
     id: "basic", label: "Basic tools",
-    tools: ["crop", "resize", "grayscale", "brightness", "contrast", "gaussian_blur", "sharpen"],
+    tools: ["crop", "resize", "grayscale", "color_space", "brightness", "contrast", "gaussian_blur", "sharpen"],
   },
   {
     id: "noise", label: "Noise",
@@ -511,7 +516,7 @@ function writeSession(value) {
 
 // tools that have no "do nothing" value: show their default effect on open
 const PREVIEW_ON_OPEN = new Set([
-  "gaussian_blur", "sharpen", "median",
+  "color_space", "gaussian_blur", "sharpen", "median",
   "arithmetic_mean", "geometric_mean", "harmonic_mean",
   "minimum", "maximum", "midpoint", "alpha_trimmed_mean", "adaptive_median",
   "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
@@ -521,6 +526,28 @@ const PREVIEW_ON_OPEN = new Set([
   "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
 ]);
 
+// "Apply to": these tools can work on the YCbCr luma Y or the HSV value V
+// only, keeping the colour (the same list as CHANNEL_OPS in backend/app/schemas.py)
+const CHANNEL_TOOLS = new Set([
+  "brightness", "contrast", "gaussian_blur", "sharpen",
+  "median", "arithmetic_mean", "geometric_mean", "harmonic_mean", "minimum", "maximum",
+  "midpoint", "alpha_trimmed_mean", "adaptive_median",
+  "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
+  "exponential_noise", "gamma_noise", "poisson_noise",
+  "band_reject", "band_pass", "wiener", "kalman",
+  "denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
+  "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
+]);
+const APPLY_TO = {
+  rgb: { label: "RGB", long: "each of R, G, B" },
+  y: { label: "Y (YCbCr)", long: "the luma Y only" },
+  v: { label: "V (HSV)", long: "the value V only" },
+};
+const COLOR_CHANNELS = {
+  hsv: [["h", "H (hue)"], ["s", "S (saturation)"], ["v", "V (value)"]],
+  ycbcr: [["y", "Y (luma)"], ["cb", "Cb (blue difference)"], ["cr", "Cr (red difference)"]],
+};
+
 // these recompute only when Apply is pressed, never on a slider change.
 // Applying the same one again replaces the last step instead of stacking.
 const APPLY_ONLY = new Set(["line_detection", "edge_detection", "corner_detection", "keypoint_detection"]);
@@ -528,6 +555,7 @@ const APPLY_ONLY = new Set(["line_detection", "edge_detection", "corner_detectio
 function defaultParams(tool, img) {
   const w = img ? img.width : 1, h = img ? img.height : 1;
   switch (tool) {
+    case "color_space": return { space: "ycbcr", channel: "y", view: "channel" };
     case "crop":
       return { x: Math.round(w * 0.1), y: Math.round(h * 0.1), width: Math.max(1, Math.round(w * 0.8)), height: Math.max(1, Math.round(h * 0.8)) };
     case "resize": return { width: w, height: h, method: "bilinear", lock: true };
@@ -610,7 +638,15 @@ function isNeutral(tool, p, img) {
 // parameters sent to the backend (UI-only fields removed)
 function opParams(tool, p) {
   if (tool === "resize") return { width: p.width, height: p.height, method: p.method };
-  return { ...p };
+  const { apply_to: _target, ...rest } = p;
+  return rest;
+}
+
+// one step of the operation list; apply_to sits next to params, not in them
+function makeOp(tool, p) {
+  const op = { type: tool, params: opParams(tool, p) };
+  if (CHANNEL_TOOLS.has(tool) && p.apply_to && p.apply_to !== "rgb") op.apply_to = p.apply_to;
+  return op;
 }
 
 const fmt = (v, d = 2) => Number(v).toFixed(d);
@@ -813,6 +849,22 @@ function formulaTex(tool, params, img) {
           return null;
       }
     }
+    case "color_space": {
+      if (params.view === "spectrum") {
+        const c = { h: "H", s: "S", v: "V", y: "Y", cb: "C_b", cr: "C_r" }[params.channel];
+        return `\\begin{aligned} F(u,v)&=\\sum_{x=0}^{M-1}\\sum_{y=0}^{N-1} f(x,y)\\,e^{-j2\\pi(ux/M+vy/N)},\\quad f=${c}\\\\ s(u,v)&=255\\,\\frac{\\log\\bigl(1+|F(u,v)|\\bigr)}{\\max \\log\\bigl(1+|F|\\bigr)} \\end{aligned}`;
+      }
+      if (params.space === "hsv") {
+        if (params.channel === "h") {
+          return "\\begin{aligned} C&=V-\\min(R,G,B),\\quad V=\\max(R,G,B)\\\\ H&=60^{\\circ}\\times\\begin{cases}\\frac{G-B}{C}\\bmod 6 & V=R\\\\ \\frac{B-R}{C}+2 & V=G\\\\ \\frac{R-G}{C}+4 & V=B\\end{cases} \\end{aligned}";
+        }
+        if (params.channel === "s") return "S=\\frac{V-\\min(R,G,B)}{V},\\quad V=\\max(R,G,B)";
+        return "V=\\max(R,G,B)";
+      }
+      if (params.channel === "cb") return "C_b=128-0.168736\\,R-0.331264\\,G+0.5\\,B";
+      if (params.channel === "cr") return "C_r=128+0.5\\,R-0.418688\\,G-0.081312\\,B";
+      return "Y=0.299\\,R+0.587\\,G+0.114\\,B";
+    }
     case "edge_detection": {
       const s = fmt(params.sigma, 1);
       const mask = (rows) => `\\begin{bmatrix}${rows}\\end{bmatrix}`;
@@ -835,10 +887,22 @@ function formulaTex(tool, params, img) {
   }
 }
 
+// how a step on Y or V puts the colour back (ops/color.py, apply_on_channel)
+const APPLY_TO_TEX = {
+  y: "\\begin{aligned} Y&=0.299R+0.587G+0.114B\\\\ Y'&=T(Y)\\\\ (R',G',B')&=(R,G,B)+(Y'-Y) \\end{aligned}",
+  v: "\\begin{aligned} V&=\\max(R,G,B)\\\\ V'&=T(V)\\\\ (R',G',B')&=(R,G,B)\\,V'/V \\end{aligned}",
+};
+
 function Formula({ tool, params, img }) {
   const tex = formulaTex(tool, params, img);
-  if (!tex) return null;
-  return <MathTex tex={tex} display={tex.startsWith("\\begin")} />;
+  const extra = CHANNEL_TOOLS.has(tool) ? APPLY_TO_TEX[params?.apply_to] : null;
+  if (!tex && !extra) return null;
+  return (
+    <>
+      {tex && <MathTex tex={tex} display={tex.startsWith("\\begin")} />}
+      {extra && <span className="formula-apply-to"><MathTex tex={extra} display /></span>}
+    </>
+  );
 }
 
 function SampleCarousel({ index, onIndexChange, onSelect, loading, selectedId, feature }) {
@@ -1017,8 +1081,19 @@ function ImageCanvas({ image, label, note, overlay, footer, probeBefore, bare })
 }
 
 function opLabel(op) {
+  const target = op.apply_to || op.params?.apply_to;
+  const base = baseLabel(op);
+  return target && target !== "rgb" && CHANNEL_TOOLS.has(op.type) ? `${base} · on ${target === "y" ? "Y" : "V"}` : base;
+}
+
+function baseLabel(op) {
   const p = op.params || {};
   switch (op.type) {
+    case "color_space": {
+      const name = (COLOR_CHANNELS[p.space] || []).find(([k]) => k === p.channel)?.[1] || p.channel;
+      const view = p.view === "spectrum" ? " spectrum" : p.view === "false_color" ? " (false colour)" : "";
+      return `${p.space === "hsv" ? "HSV" : "YCbCr"}: ${name}${view}`;
+    }
     case "crop": return `Crop ${p.width}×${p.height} at (${p.x}, ${p.y})`;
     case "resize": return `Resize to ${p.width}×${p.height} (${p.method})`;
     case "grayscale": return "Grayscale";
@@ -1277,6 +1352,42 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
           )}
         </>
       )}
+      {tool === "color_space" && (
+        <>
+          <div className="mode-row" role="tablist" aria-label="Color space">
+            {[["ycbcr", "YCbCr"], ["hsv", "HSV"]].map(([k, name]) => (
+              <button key={k} type="button" role="tab" aria-selected={params.space === k}
+                className={"mode" + (params.space === k ? " on" : "")}
+                onClick={() => setParams({ ...params, space: k, channel: COLOR_CHANNELS[k][0][0] })}>
+                {name}
+              </button>
+            ))}
+          </div>
+          <div className="mode-row" role="tablist" aria-label="Channel">
+            {COLOR_CHANNELS[params.space].map(([k, name]) => (
+              <button key={k} type="button" role="tab" aria-selected={params.channel === k}
+                className={"mode" + (params.channel === k ? " on" : "")}
+                onClick={() => setParams({ ...params, channel: k })}>
+                {name}
+              </button>
+            ))}
+          </div>
+          <label className="select inline">
+            <span>Show</span>
+            <select value={params.view} onChange={(e) => setParams({ ...params, view: e.target.value })}>
+              <option value="channel">Channel (gray)</option>
+              <option value="false_color">False colour (H, Cb, Cr)</option>
+              <option value="spectrum">Fourier spectrum</option>
+            </select>
+          </label>
+          {params.view === "false_color" && !["h", "cb", "cr"].includes(params.channel) && (
+            <p className="hint">S, V and Y have no colour of their own and stay gray.</p>
+          )}
+          {params.view === "spectrum" && (
+            <p className="hint">Low frequencies are in the centre. Compare Y with Cb and Cr: the chroma spectra are concentrated near the centre.</p>
+          )}
+        </>
+      )}
       {tool === "edge_detection" && (
         <>
           <div className="mode-row" role="tablist" aria-label="Edge detection method">
@@ -1347,6 +1458,26 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
           </label>
           {params.zero_mean && tool === "rayleigh_noise" && <p className="hint">Zero-mean mode: a has no effect.</p>}
         </>
+      )}
+      {CHANNEL_TOOLS.has(tool) && (
+        <div className="apply-to">
+          <span className="apply-to-label">Apply to</span>
+          <div className="mode-row" role="radiogroup" aria-label="Apply to">
+            {Object.entries(APPLY_TO).map(([k, m]) => {
+              const on = (params.apply_to || "rgb") === k;
+              return (
+                <button key={k} type="button" role="radio" aria-checked={on}
+                  className={"mode" + (on ? " on" : "")}
+                  onClick={() => setParams({ ...params, apply_to: k })}>
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+          {(params.apply_to || "rgb") !== "rgb" && (
+            <p className="hint">The tool works on {APPLY_TO[params.apply_to].long}; the colour is kept.</p>
+          )}
+        </div>
       )}
       {NOISE_TOOLS.has(tool) && !camera && (
         <div className="row">
@@ -1499,13 +1630,15 @@ export default function App() {
     // by the backend with the applied steps plus the step being edited.
     // The slider fires many requests, so debounce; replies can arrive out
     // of order, so only the latest request may update the state.
-    if (BACKEND_ONLY.has(tool)) {
+    // on Y or V the preview needs the backend too (imageOps.js works on RGB)
+    const onChannel = CHANNEL_TOOLS.has(tool) && params.apply_to && params.apply_to !== "rgb";
+    if (BACKEND_ONLY.has(tool) || onChannel) {
       if (backend !== "server") { setPreview(null); setComputing(false); return; }
       const id = ++previewReq.current;
       setComputing(true);
       timer.current = setTimeout(async () => {
         try {
-          const out = await processImage(imageId, [...ops, { type: tool, params: opParams(tool, params) }]);
+          const out = await processImage(imageId, [...ops, makeOp(tool, params)]);
           if (id === previewReq.current) setPreview(out);
         } catch (e) {
           if (id === previewReq.current) { setPreview(null); setError(e.message); }
@@ -1518,7 +1651,7 @@ export default function App() {
     // local preview with applyOp (same result as the backend for these ops)
     const run = () => {
       try {
-        setPreview(applyOp(committed, { type: tool, params: opParams(tool, params) }));
+        setPreview(applyOp(committed, makeOp(tool, params)));
       } catch {
         setPreview(null);
       }
@@ -1647,7 +1780,7 @@ export default function App() {
 
   async function apply() {
     if (neutral) return;
-    const op = { type: tool, params: opParams(tool, params) };
+    const op = makeOp(tool, params);
     const last = ops[ops.length - 1];
     // the same detection tool again replaces its step, so it still sees the
     // image underneath rather than its own previous drawing. Line detection
@@ -1783,6 +1916,7 @@ export default function App() {
             tools={TOOLS}
             defaultParams={defaultParams}
             opParams={opParams}
+            makeOp={makeOp}
             isNeutral={isNeutral}
             opLabel={opLabel}
             ToolControls={ToolControls}
@@ -1828,6 +1962,7 @@ export default function App() {
             categories={CATEGORIES}
             defaultParams={defaultParams}
             opParams={opParams}
+            makeOp={makeOp}
             ToolControls={ToolControls}
             opLabel={opLabel}
             ImageCanvas={ImageCanvas}

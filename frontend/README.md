@@ -27,6 +27,16 @@ networks in Windows Firewall.
 | `src/App.jsx` (backend-only tools) | Salt & pepper (18), quantization (22), Rayleigh (24), uniform (25), exponential (26), gamma / speckle (20)–(21) and Poisson (19) noise; a Denoise category for salt & pepper, Poisson, quantization and uniform; sharpen (unsharp mask); arithmetic (27), geometric (28) and harmonic (29) mean filters; min (31), max (32), midpoint (34), alpha-trimmed mean (35) and adaptive median (5.4.3) filters; band-reject (40), band-pass (41), Wiener (44) and a 1-D Kalman smoother; an Advanced tools category with line detection (six classic methods chosen from a menu: G&W masks, SHT with a Hough-space view, PHT, LSD, EDLines, Hessian ridges; no ML) and edge detection with five methods chosen from buttons (Sobel, Prewitt, Roberts, LoG, Canny), Harris–Stephens corner detection and keypoint detection with five methods chosen from buttons (KAZE, AKAZE, ORB — Oriented FAST and Rotated BRIEF, SIFT — Scale-Invariant Feature Transform, SURF; circles show scale, orientation and octave). ORB exposes its pyramid and FAST/score controls; SIFT exposes contrast, edge, sigma and its own three-layer octave default. Line, edge, corner and keypoint detection update the image only when Apply is pressed; Apply again replaces that step. Preview and apply always run on the FastAPI backend — these tools are disabled ("needs backend") when the backend is not connected. Hovering the processed image reads the pixel coordinate and its value. |
 | `src/styles.css` | Styles (light/dark theme) |
 
+## Colour
+
+Basic tools has **Color spaces**: one channel of HSV or YCbCr as a gray image, in false
+colour (H, Cb, Cr) or as its Fourier spectrum, with the conversion formula. Most intensity
+tools, filters, noise, denoisers and frequency filters have an **Apply to** switch: RGB
+(each channel), Y (YCbCr luma) or V (HSV value). On Y or V the tool changes the brightness
+and keeps the colour; the formula panel shows how the colour is put back, the history marks
+the step "on Y" / "on V", and the preview of such a step always comes from the backend.
+The Camera tab offers both as well.
+
 ## Camera
 
 The Camera tab (Edit / Compare / Camera) processes a live camera picture. Choose the camera

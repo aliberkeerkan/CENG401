@@ -56,9 +56,18 @@ pytest
 | Frequency | `band_reject` (40) / `band_pass` (41) {c0, width: fractions of D_max, kind: ideal \| butterworth \| gaussian, n}, `wiener` (44) {noise_std}, `kalman` {q, r}: 1-D Kalman smoother on rows, then columns |
 | Noise | `salt_pepper_noise` {p_pepper, p_salt, seed}, `quantization_noise` {bits: 1–8}, `rayleigh_noise` {a, b, zero_mean, seed}, `uniform_noise` {a, b, seed}, `exponential_noise` (26) {a, zero_mean, seed}, `gamma_noise` (20)-(21) {nu, seed}, `poisson_noise` (19) {kappa, seed} |
 | Denoise | `denoise_salt_pepper` and `denoise_uniform` {size: odd, 3–15}; `denoise_poisson` and `denoise_quantization` {sigma} |
+| Colour | `color_space` (G&W Ch. 6) {space: hsv \| ycbcr, channel: h \| s \| v (HSV) or y \| cb \| cr (YCbCr), view: channel \| false_color \| spectrum}: one channel as a gray image (H spread over 0–255, S times 255), in false colour (H at full S and V; Cb or Cr with the other two neutral), or its centred Fourier magnitude 255·log(1+\|F\|)/max. YCbCr is ITU-R BT.601 full range (JPEG); `ops/color.py` |
 | Advanced | `line_detection` {method: masks \| sht \| pht \| lsd \| edlines \| hessian, show: image \| response \| hough (SHT only), plus the chosen method's parameters; all have defaults}: classic detectors, no ML. G&W line masks; standard Hough transform on Canny edges (own accumulator); OpenCV's probabilistic Hough, LSD and EDLines; Steger's Hessian ridge detector. `edge_detection` {method: sobel \| prewitt \| roberts \| log \| canny, show: edges \| response \| image, sigma, threshold, and for Canny canny_low < canny_high}: Sobel, Prewitt and Roberts threshold the gradient magnitude; LoG (Marr–Hildreth) keeps zero crossings whose slope reaches the threshold; Canny is the project Gaussian plus OpenCV Sobel, non-maximum suppression and hysteresis. `corner_detection` {show: image \| response, sigma, k, quality, nms_size: odd, max_corners}: Harris–Stephens response with relative thresholding and non-maximum suppression, computed with NumPy and SciPy. Canny comes from OpenCV. `keypoint_detection` {method: kaze \| akaze \| orb \| sift \| surf, show: image \| response (SURF only), style: rich \| points, threshold, octave_layers, diffusivity: pm_g1 \| pm_g2 \| weickert \| charbonnier (KAZE/AKAZE), scale_factor, n_levels, fast_threshold, score_type: harris \| fast (ORB), contrast_threshold, edge_threshold, sift_sigma, sift_octave_layers (SIFT; default 3), hessian_threshold, surf_layers (SURF), octaves (KAZE/AKAZE/SURF), upright (KAZE/AKAZE/SURF), max_keypoints; all have defaults}: classical keypoints drawn as circles (radius = size/2, red line = orientation, colour = octave). KAZE, AKAZE, ORB and SIFT come from OpenCV; SIFT derives its octave count from the image size, and its contrast threshold is divided by sift_octave_layers during filtering. For ORB/SIFT, max_keypoints is also OpenCV's nfeatures limit. SURF's Fast-Hessian detector and Haar orientation are written in `ops/features.py` with NumPy, because OpenCV's SURF is patented and not in the pip builds |
 
 Limits are listed in `app/schemas.py` and on the `/docs` page.
+
+Every step also takes `apply_to`, next to `type` and `params`: `rgb` (the
+default: each of R, G, B), `y` (the YCbCr luma only) or `v` (the HSV value
+only). On `y` the tool runs on Y and R, G, B all move by Y' − Y, so Cb and Cr
+stay; on `v` R, G, B are scaled by V'/V, so H and S stay. Values outside
+0–255 are clipped. It is accepted by the intensity tools, filters, noise,
+denoisers and frequency filters (`CHANNEL_OPS` in `app/schemas.py`), and
+refused (422) by geometry, grayscale, `color_space` and the detectors.
 
 Random noise uses `seed` (default 0). `/process` re-applies the whole list
 on every change, so keep the seed of a noise step fixed to keep the same

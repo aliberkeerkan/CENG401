@@ -320,197 +320,248 @@ class KeypointDetectionParams(BaseModel):
         return self
 
 
-class CropOp(BaseModel):
+class ColorSpaceParams(BaseModel):
+    """The Color spaces tool: one channel of HSV or YCbCr (Gonzalez & Woods, Ch. 6)."""
+
+    space: Literal["hsv", "ycbcr"] = "ycbcr"
+    channel: Literal["h", "s", "v", "y", "cb", "cr"] = "y"
+    view: Literal["channel", "false_color", "spectrum"] = Field(
+        default="channel",
+        description="The channel as a gray image, in false colour (H, Cb, Cr), or its Fourier spectrum log(1 + |F|)",
+    )
+
+    @model_validator(mode="after")
+    def channel_in_space(self):
+        allowed = {"hsv": ("h", "s", "v"), "ycbcr": ("y", "cb", "cr")}[self.space]
+        if self.channel not in allowed:
+            raise ValueError(f"{self.space.upper()} has the channels {', '.join(c.upper() for c in allowed)}.")
+        return self
+
+
+# Tools that may work on one channel only ("Apply to"): the intensity tools,
+# filters, noise, denoisers and frequency filters. Geometry, grayscale, the
+# colour tool itself and the detectors (which draw on the image) always see RGB.
+CHANNEL_OPS = frozenset({
+    "brightness", "contrast", "gaussian_blur", "sharpen",
+    "median", "arithmetic_mean", "geometric_mean", "harmonic_mean", "minimum", "maximum",
+    "midpoint", "alpha_trimmed_mean", "adaptive_median",
+    "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
+    "exponential_noise", "gamma_noise", "poisson_noise",
+    "band_reject", "band_pass", "wiener", "kalman",
+    "denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
+    "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
+})
+
+
+class OpBase(BaseModel):
+    """Fields shared by every step. apply_to: rgb (each channel, the default),
+    y (the luma of YCbCr only) or v (the value of HSV only); see ops/color.py."""
+
+    apply_to: Literal["rgb", "y", "v"] = "rgb"
+
+    @model_validator(mode="after")
+    def channel_tool(self):
+        if self.apply_to != "rgb" and getattr(self, "type", None) not in CHANNEL_OPS:
+            raise ValueError(f"{self.type} always works on RGB; apply_to must be rgb.")
+        return self
+
+
+class ColorSpaceOp(OpBase):
+    type: Literal["color_space"]
+    params: ColorSpaceParams
+
+
+class CropOp(OpBase):
     type: Literal["crop"]
     params: CropParams
 
 
-class ResizeOp(BaseModel):
+class ResizeOp(OpBase):
     type: Literal["resize"]
     params: ResizeParams
 
 
-class GaussianBlurOp(BaseModel):
+class GaussianBlurOp(OpBase):
     type: Literal["gaussian_blur"]
     params: GaussianBlurParams
 
 
-class MedianOp(BaseModel):
+class MedianOp(OpBase):
     type: Literal["median"]
     params: WindowParams
 
 
-class ArithmeticMeanOp(BaseModel):
+class ArithmeticMeanOp(OpBase):
     type: Literal["arithmetic_mean"]
     params: WindowParams
 
 
-class GeometricMeanOp(BaseModel):
+class GeometricMeanOp(OpBase):
     type: Literal["geometric_mean"]
     params: WindowParams
 
 
-class HarmonicMeanOp(BaseModel):
+class HarmonicMeanOp(OpBase):
     type: Literal["harmonic_mean"]
     params: WindowParams
 
 
-class MinimumOp(BaseModel):
+class MinimumOp(OpBase):
     type: Literal["minimum"]
     params: WindowParams
 
 
-class MaximumOp(BaseModel):
+class MaximumOp(OpBase):
     type: Literal["maximum"]
     params: WindowParams
 
 
-class MidpointOp(BaseModel):
+class MidpointOp(OpBase):
     type: Literal["midpoint"]
     params: WindowParams
 
 
-class AlphaTrimmedMeanOp(BaseModel):
+class AlphaTrimmedMeanOp(OpBase):
     type: Literal["alpha_trimmed_mean"]
     params: AlphaTrimmedParams
 
 
-class AdaptiveMedianOp(BaseModel):
+class AdaptiveMedianOp(OpBase):
     type: Literal["adaptive_median"]
     params: AdaptiveMedianParams
 
 
-class SaltPepperNoiseOp(BaseModel):
+class SaltPepperNoiseOp(OpBase):
     type: Literal["salt_pepper_noise"]
     params: SaltPepperParams
 
 
-class QuantizationNoiseOp(BaseModel):
+class QuantizationNoiseOp(OpBase):
     type: Literal["quantization_noise"]
     params: QuantizationParams
 
 
-class RayleighNoiseOp(BaseModel):
+class RayleighNoiseOp(OpBase):
     type: Literal["rayleigh_noise"]
     params: RayleighParams
 
 
-class ExponentialNoiseOp(BaseModel):
+class ExponentialNoiseOp(OpBase):
     type: Literal["exponential_noise"]
     params: ExponentialParams
 
 
-class PoissonNoiseOp(BaseModel):
+class PoissonNoiseOp(OpBase):
     type: Literal["poisson_noise"]
     params: PoissonParams
 
 
-class GammaNoiseOp(BaseModel):
+class GammaNoiseOp(OpBase):
     type: Literal["gamma_noise"]
     params: GammaSpeckleParams
 
 
-class UniformNoiseOp(BaseModel):
+class UniformNoiseOp(OpBase):
     type: Literal["uniform_noise"]
     params: UniformParams
 
 
-class BandRejectOp(BaseModel):
+class BandRejectOp(OpBase):
     type: Literal["band_reject"]
     params: BandFilterParams
 
 
-class BandPassOp(BaseModel):
+class BandPassOp(OpBase):
     type: Literal["band_pass"]
     params: BandFilterParams
 
 
-class WienerOp(BaseModel):
+class WienerOp(OpBase):
     type: Literal["wiener"]
     params: WienerParams
 
 
-class KalmanOp(BaseModel):
+class KalmanOp(OpBase):
     type: Literal["kalman"]
     params: KalmanParams
 
 
-class SharpenOp(BaseModel):
+class SharpenOp(OpBase):
     type: Literal["sharpen"]
     params: SharpenParams
 
 
-class DenoiseSaltPepperOp(BaseModel):
+class DenoiseSaltPepperOp(OpBase):
     type: Literal["denoise_salt_pepper"]
     params: WindowParams
 
 
-class DenoiseUniformOp(BaseModel):
+class DenoiseUniformOp(OpBase):
     type: Literal["denoise_uniform"]
     params: WindowParams
 
 
-class DenoiseQuantizationOp(BaseModel):
+class DenoiseQuantizationOp(OpBase):
     type: Literal["denoise_quantization"]
     params: GaussianBlurParams
 
 
-class DenoisePoissonOp(BaseModel):
+class DenoisePoissonOp(OpBase):
     type: Literal["denoise_poisson"]
     params: GaussianBlurParams
 
 
-class DenoiseGaussianOp(BaseModel):
+class DenoiseGaussianOp(OpBase):
     type: Literal["denoise_gaussian"]
     params: DenoiseAdditiveParams
 
 
-class DenoiseRayleighOp(BaseModel):
+class DenoiseRayleighOp(OpBase):
     type: Literal["denoise_rayleigh"]
     params: DenoiseAdditiveParams
 
 
-class DenoiseExponentialOp(BaseModel):
+class DenoiseExponentialOp(OpBase):
     type: Literal["denoise_exponential"]
     params: DenoiseAdditiveParams
 
 
-class DenoiseGammaOp(BaseModel):
+class DenoiseGammaOp(OpBase):
     type: Literal["denoise_gamma"]
     params: WindowParams
 
 
-class LineDetectionOp(BaseModel):
+class LineDetectionOp(OpBase):
     type: Literal["line_detection"]
     params: LineDetectionParams
 
 
-class EdgeDetectionOp(BaseModel):
+class EdgeDetectionOp(OpBase):
     type: Literal["edge_detection"]
     params: EdgeDetectionParams
 
 
-class CornerDetectionOp(BaseModel):
+class CornerDetectionOp(OpBase):
     type: Literal["corner_detection"]
     params: CornerDetectionParams
 
 
-class KeypointDetectionOp(BaseModel):
+class KeypointDetectionOp(OpBase):
     type: Literal["keypoint_detection"]
     params: KeypointDetectionParams
 
 
-class GrayscaleOp(BaseModel):
+class GrayscaleOp(OpBase):
     type: Literal["grayscale"]
     params: EmptyParams | None = None
 
 
-class BrightnessOp(BaseModel):
+class BrightnessOp(OpBase):
     type: Literal["brightness"]
     params: BrightnessParams
 
 
-class ContrastOp(BaseModel):
+class ContrastOp(OpBase):
     type: Literal["contrast"]
     params: ContrastParams
 
@@ -526,6 +577,7 @@ Operation = Annotated[
         DenoiseSaltPepperOp, DenoiseUniformOp, DenoiseQuantizationOp, DenoisePoissonOp,
         DenoiseGaussianOp, DenoiseRayleighOp, DenoiseExponentialOp, DenoiseGammaOp,
         LineDetectionOp, EdgeDetectionOp, CornerDetectionOp, KeypointDetectionOp,
+        ColorSpaceOp,
     ],
     Field(discriminator="type"),
 ]
