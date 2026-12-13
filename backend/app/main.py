@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import ValidationError
 
+from .imaging import accel
 from .imaging import io as imgio
 from .imaging.ops import OPERATIONS, OperationError, run_pipeline
 from .assistant.api import router as assistant_router
@@ -58,7 +59,8 @@ app.include_router(assistant_router)  # POST /assistant/chat, the "Ask AI" panel
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "operations": sorted(OPERATIONS)}
+    # accel: which hardware the camera path uses (cuda, opencl or cpu) and why
+    return {"status": "ok", "operations": sorted(OPERATIONS), "accel": dict(accel.state)}
 
 
 @app.post("/upload", response_model=UploadResponse)

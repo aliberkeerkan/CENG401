@@ -15,7 +15,11 @@ L = 256
 
 
 def round_half_up(x: np.ndarray) -> np.ndarray:
-    return np.floor(x + 0.5)
+    """floor(x + 0.5): halves round up. Floors in place on the new array x + 0.5."""
+    y = np.add(x, 0.5)
+    if isinstance(y, np.ndarray):
+        return np.floor(y, out=y)
+    return np.floor(y)
 
 
 def clip(x: np.ndarray) -> np.ndarray:
