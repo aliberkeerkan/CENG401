@@ -99,7 +99,7 @@ app/
   schemas.py         request/response models (validation)
   storage.py         in-memory image store (prototype)
   imaging/
-    accel.py         picks CUDA, OpenCL or the CPU for the camera path
+    accel.py         CUDA detection for the camera path (CPU otherwise)
     io.py            decode uploads (incl. 16-bit TIFF), encode PNG
     ops/
       __init__.py    operation registry and pipeline
@@ -136,9 +136,9 @@ tests/               unit and API tests
 - `GEMINI_MODELS`: the model chain, tried in order.
   Default: `gemini-3.6-flash,gemini-3.5-flash-lite`.
 - `GEMINI_TIMEOUT_S`: seconds to wait for one model. Default: 60.
-- `IMAGELAB_ACCEL`: hardware for the live camera: `auto` (default), `cuda`, `opencl` or
-  `cpu`. `auto` checks CUDA (an NVIDIA GPU through CuPy), then OpenCL (any GPU through
-  OpenCV), then falls back to the CPU; `GET /health` shows the choice under `accel`.
-  OpenCL is used only where it was measured to match the CPU (the median and the
-  arithmetic mean), and a self-check at start-up turns it off if a driver disagrees.
-  CUDA is detected and reported; its operations are the next step.
+- `IMAGELAB_ACCEL`: hardware for the live camera: `auto` (default), `cuda` or `cpu`.
+  `auto` checks for an NVIDIA GPU through CuPy and otherwise uses the CPU; `GET /health`
+  shows the choice under `accel`. CUDA is detected and reported; its operations are the
+  next step, and until then the CPU runs. OpenCL is not used: it helped only the median
+  and the mean, by about a millisecond, and some of OpenCV's OpenCL functions did not
+  match the CPU.

@@ -20,10 +20,6 @@ per 640 px frame. These use OpenCV for the same formulas:
   band_reject, band_pass   the same transfer function (cached), FFT in float32
   wiener (44)              the same estimate, FFT in float32
 
-The median and the arithmetic mean run on the GPU through OpenCL when
-imaging/accel.py turns it on; the results are the same. The other box
-filters stay on the CPU (see _box).
-
 Results equal the exact filters up to rounding (at most 1 gray level),
 except the median and salt-and-pepper denoiser, which may differ in the
 outermost size // 2 rows and columns because of OpenCV's median border rule.
@@ -39,7 +35,6 @@ import numpy as np
 
 from scipy import fft as sfft
 
-from .. import accel
 from .filters import EPS, gaussian_kernel
 from .frequency import band_transfer
 
@@ -66,12 +61,7 @@ def _gaussian(rgb: np.ndarray, sigma: float) -> np.ndarray:
     return cv2.sepFilter2D(rgb.astype(np.float32), -1, k, k, borderType=_REFLECT)
 
 
-def _box(x: np.ndarray, size: int, gpu: bool = False) -> np.ndarray:
-    """Box filter in float32. gpu=True only for values in [0, 255]: the
-    OpenCL box sums in another order, which is harmless there but not for
-    1 / (g + eps) (harmonic mean) or squared values (local variance)."""
-    if gpu:
-        return accel.box_f32(x.astype(np.float32), size, _REFLECT)
+def _box(x: np.ndarray, size: int) -> np.ndarray:
     return cv2.blur(x.astype(np.float32), (size, size), borderType=_REFLECT)
 
 
@@ -84,7 +74,7 @@ def sharpen(rgb: np.ndarray, amount: float, sigma: float = 1.5) -> np.ndarray:
 
 
 def arithmetic_mean(rgb: np.ndarray, size: int) -> np.ndarray:
-    return _round(_box(rgb, size, gpu=True))
+    return _round(_box(rgb, size))
 
 
 def geometric_mean(rgb: np.ndarray, size: int) -> np.ndarray:
@@ -96,8 +86,7 @@ def harmonic_mean(rgb: np.ndarray, size: int) -> np.ndarray:
 
 
 def median(rgb: np.ndarray, size: int) -> np.ndarray:
-    # on the GPU when OpenCL is on, with the identical result
-    return accel.median_u8(_u8(rgb), size).astype(np.float64)
+    return cv2.medianBlur(_u8(rgb), size).astype(np.float64)
 
 
 def minimum(rgb: np.ndarray, size: int) -> np.ndarray:

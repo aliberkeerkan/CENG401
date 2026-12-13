@@ -59,7 +59,7 @@ app.include_router(assistant_router)  # POST /assistant/chat, the "Ask AI" panel
 
 @app.get("/health")
 def health():
-    # accel: which hardware the camera path uses (cuda, opencl or cpu) and why
+    # accel: which hardware the camera path uses (cuda or cpu) and why
     return {"status": "ok", "operations": sorted(OPERATIONS), "accel": dict(accel.state)}
 
 
