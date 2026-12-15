@@ -96,7 +96,8 @@ matching to an image is suggested with a reference name (`original` or a
 built-in sample id, `catalog.REFERENCES`) instead of an `image_id`, which
 the model cannot know; the browser uploads that image when the suggestion
 is opened. Nothing is stored; the browser sends the whole conversation each
-time.
+time, with the tools each earlier answer suggested, so the model knows what
+it proposed. The prompt treats the measurement thresholds as hints, not rules.
 
 ## Structure
 

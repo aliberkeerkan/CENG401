@@ -33,9 +33,16 @@ MODEL_IMAGE_SIDE = 768  # the model sees the image at most this large (fewer tok
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
 
+class PastSuggestion(BaseModel):
+    """A tool an earlier answer suggested, sent back so the model remembers it."""
+    type: str = Field(max_length=64)
+    params: dict = Field(default_factory=dict)
+
+
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     text: str = Field(max_length=4000)
+    suggestions: list[PastSuggestion] = Field(default_factory=list, max_length=4)
 
 
 class ChatPayload(BaseModel):

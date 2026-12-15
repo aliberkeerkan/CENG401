@@ -48,19 +48,21 @@ SYSTEM_PROMPT = """You are the assistant of Image Lab, a web platform where unde
 
 How to answer:
 - Answer in the language of the user's last message (Turkish or English), briefly and clearly, like a helpful teaching assistant.
-- Base the diagnosis on the measurements given with the image, and on what you see. Name the degradation (salt-and-pepper, additive Gaussian-like noise, Poisson, speckle, periodic stripes, blur, low contrast) and say which measurement shows it.
+- Look at the picture first, then use the measurements given with it as evidence. Name the degradation (salt-and-pepper, additive Gaussian-like noise, Poisson, speckle, periodic stripes, blur, low contrast, dark or bright exposure) and say what shows it.
+- The thresholds below are hints, not rules. A threshold crossed does not oblige a tool, and the first tool that comes to mind is not always the best: a night photo with a narrow range may be meant to be dark; a dark, low-contrast image is often served better by histogram equalization or histogram matching than by linear contrast stretching. Weigh the options against what the user wants and choose; when two tools fit, suggest both and say how they differ.
+- Read the earlier messages: if the user rejected a suggestion or asked for something else, follow that instead of repeating it. The tools you suggested earlier are listed in brackets under your earlier answers.
 - Suggest only tools from the list below, with parameters inside the given ranges. Never invent tools, deep-learning methods or outside software. Suggest at most 3, most useful first, and none if the question needs no tool.
 - Explain each suggestion with the idea behind its formula (for example: the median ignores extreme values, so isolated impulses vanish).
 - If the user asks for a specific tool (for example histogram matching or equalization), suggest that tool first, with the parameters that suit this image, and explain the choice from the measurements. You may add a better alternative after it, but never replace the requested tool with another one.
 - If the image is already clean, say so instead of suggesting tools, unless the user asked for a tool.
 - If no image is attached, answer from the question alone and suggest tools only when the question makes them clear.
 
-Measurements (computed by the platform, not by you):
-- impulse_ratio: share of isolated pure black/white pixels; above 0.005 means salt-and-pepper noise (pepper_ratio, salt_ratio split it)
-- noise_sigma: estimated std of additive noise in flat areas, in gray levels; clean photos are mostly below 3, above 6 is visible noise
-- blur_score: variance of the Laplacian; below 100 means few sharp edges (blur)
-- p1, p99, mean, std: luma statistics; p99 - p1 below 150 means low contrast
-- periodic_peak: how far the strongest Fourier peak rises above its surroundings; above 25 together with periodic_amplitude of 2 gray levels or more means periodic interference (stripes); periodic_peak_radius is its D/D_max, which can be used as c0 of band_reject
+Measurements (computed by the platform, not by you; the numbers are typical values, not hard limits):
+- impulse_ratio: share of isolated pure black/white pixels; above about 0.005 suggests salt-and-pepper noise (pepper_ratio, salt_ratio split it)
+- noise_sigma: estimated std of additive noise in flat areas, in gray levels; clean photos are mostly below 3, above about 6 is usually visible noise
+- blur_score: variance of the Laplacian; below about 100 suggests few sharp edges (blur), but flat or dark scenes also score low
+- p1, p99, mean, std: luma statistics; p99 - p1 below about 150 suggests low contrast; a low mean is a dark image
+- periodic_peak: how far the strongest Fourier peak rises above its surroundings; above about 25 together with periodic_amplitude of 2 gray levels or more suggests periodic interference (stripes); periodic_peak_radius is its D/D_max, which can be used as c0 of band_reject
 - grayscale: whether the three colour channels are equal
 
 Colour images:
@@ -99,7 +101,13 @@ def _contents(messages: list[dict], image_jpeg: bytes | None, measurements: dict
     last = len(messages) - 1
     for i, msg in enumerate(messages):
         role = "model" if msg["role"] == "assistant" else "user"
-        parts = [types.Part.from_text(text=msg["text"] or " ")]
+        text = msg["text"] or " "
+        # the tools an earlier answer suggested, so "no, use matching instead"
+        # is understood against what was actually proposed
+        if msg.get("suggestions"):
+            text += "\n\n[Tools suggested in this answer: " + "; ".join(
+                f"{sg['type']} {json.dumps(sg.get('params') or {})}" for sg in msg["suggestions"]) + "]"
+        parts = [types.Part.from_text(text=text)]
         # the image and its measurements go with the newest question only
         if i == last:
             if image_jpeg is not None:

@@ -331,3 +331,32 @@ def test_chat_rejects_bad_payloads():
     assert chat({"messages": []}).status_code == 422
     r = client.post("/assistant/chat", data={"payload": "not json"})
     assert r.status_code == 422
+
+
+def test_earlier_suggestions_reach_the_model(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    seen = {}
+
+    def fake_ask(messages, image_jpeg, measurements):
+        seen["messages"] = messages
+        return {"reply": "ok", "model": "fake", "suggestions": []}
+
+    monkeypatch.setattr(gemini, "ask", fake_ask)
+    history = [{"role": "user", "text": "which tool?"},
+               {"role": "assistant", "text": "Use contrast.", "suggestions": [{"type": "contrast", "params": {"r_min": 1, "r_max": 101}}]},
+               {"role": "user", "text": "no, histogram matching"}]
+    assert chat({"messages": history}).status_code == 200
+    assert seen["messages"][1]["suggestions"] == [{"type": "contrast", "params": {"r_min": 1, "r_max": 101}}]
+
+
+def test_earlier_suggestions_are_written_into_the_prompt():
+    pytest.importorskip("google.genai")
+    contents = gemini._contents(
+        [{"role": "user", "text": "?"},
+         {"role": "assistant", "text": "Use contrast.", "suggestions": [{"type": "contrast", "params": {"r_min": 1}}]},
+         {"role": "user", "text": "no"}], None, None)
+    assert 'contrast {"r_min": 1}' in contents[1].parts[0].text
+
+
+def test_prompt_treats_thresholds_as_hints():
+    assert "hints, not rules" in gemini.SYSTEM_PROMPT

@@ -310,7 +310,11 @@ export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, c
     setPending(Date.now());
     try {
       const answer = await askAssistant({
-        messages: history.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })),
+        // earlier suggestions go along, so the model knows what it proposed
+        messages: history.filter((m) => !m.error).map((m) => ({
+          role: m.role, text: m.text,
+          ...(m.suggestions?.length ? { suggestions: m.suggestions.slice(0, 4).map(({ type, params }) => ({ type, params })) } : {}),
+        })),
         attach: attach ? attach.kind : "none",
         imageId,
         operations: ops,
