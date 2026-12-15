@@ -143,6 +143,25 @@ def test_matching_suggestion_names_its_reference():
     assert validate_suggestion("histogram_matching", {"target": "gaussian", "std": 500}) is None
 
 
+def test_suggestions_may_choose_the_channel():
+    assert "apply_to" in catalog_text().split("- histogram_matching")[1].split("\n- ")[0]
+    eq = validate_suggestion("histogram_equalization", {"apply_to": "Y"})
+    assert eq == {"type": "histogram_equalization", "params": {"apply_to": "y"}}
+    # rgb is the default and stays out of the params; invalid targets are dropped
+    assert validate_suggestion("contrast", {"r_min": 1, "r_max": 100, "apply_to": "rgb"})["params"] == {"r_min": 1, "r_max": 100}
+    assert validate_suggestion("median", {"apply_to": "hsl"}) is None
+    assert validate_suggestion("grayscale", {"apply_to": "y"}) is None  # grayscale always works on RGB
+
+
+def test_fallback_matches_colour_images_on_luma():
+    colour = scene() * 0.35
+    colour[..., 0] *= 1.3  # reddish: no longer gray
+    _, suggestions = suggest(measure(colour), "histogram matching")
+    assert suggestions[0]["params"]["apply_to"] == "y"
+    _, suggestions = suggest(measure(scene() * 0.35), "histogram matching")
+    assert "apply_to" not in suggestions[0]["params"]  # a gray image needs no channel choice
+
+
 def test_reference_names_are_the_built_in_samples():
     """REFERENCES must list the ids of frontend/src/builtinSamples.js (plus "original")."""
     js = Path(__file__).resolve().parents[2] / "frontend" / "src" / "builtinSamples.js"

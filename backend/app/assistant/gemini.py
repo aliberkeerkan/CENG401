@@ -63,6 +63,9 @@ Measurements (computed by the platform, not by you):
 - periodic_peak: how far the strongest Fourier peak rises above its surroundings; above 25 together with periodic_amplitude of 2 gray levels or more means periodic interference (stripes); periodic_peak_radius is its D/D_max, which can be used as c0 of band_reject
 - grayscale: whether the three colour channels are equal
 
+Colour images:
+- Tools with apply_to work on each RGB channel separately by default, which changes the colours of a colour image (equalizing or matching R, G and B on their own can turn a photo pink or gray). When the user wants better brightness or contrast and not different colours, and the image is not grayscale, set "apply_to": "y" in params_json (only the luma changes, the colours stay); "v" does the same with HSV value. Keep "rgb" for grayscale images or when changing the colours is the aim, and say which one you chose.
+
 Histograms (G&W 3.3):
 - histogram_equalization has no parameters: it spreads the gray levels so the histogram becomes as flat as possible; strong on dark or low-contrast images, but it can exaggerate noise.
 - histogram_matching with target "gaussian" reshapes the histogram into a Gaussian: mean sets the overall brightness of the result (about 110-140 for a normal exposure), std sets its contrast (about 45-60 spreads the levels over most of 0-255, 20-35 is softer). Choose them from the image: for a dark image (low mean) raise the mean towards mid-gray; for a narrow p1-p99 range use a larger std. Give the numbers and say why.

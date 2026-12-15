@@ -12,7 +12,7 @@ import typing
 
 from pydantic import TypeAdapter, ValidationError
 
-from ..schemas import Operation
+from ..schemas import CHANNEL_OPS, Operation
 
 # Tools the assistant never suggests: crop and resize need coordinates or
 # sizes chosen by the user, not by an image diagnosis.
@@ -100,7 +100,11 @@ def catalog_text() -> str:
                 ref = prop["$ref"].split("/")[-1]
                 prop = {**schema.get("$defs", {}).get(ref, {}), **{k: v for k, v in prop.items() if k != "$ref"}}
             lines.append("    " + _describe_field(name, prop, name in required))
-        if not props:
+        if op_type in CHANNEL_OPS:
+            lines.append('    apply_to: "rgb" | "y" | "v", default "rgb" (rgb: each colour channel on its own, '
+                         'which also shifts the colours of a colour image; y: only the YCbCr luma, v: only the '
+                         'HSV value; y and v change the brightness and keep the colours)')
+        elif not props:
             lines.append("    (no parameters)")
         blocks.append("\n".join(lines))
     return "\n".join(blocks)
@@ -110,10 +114,15 @@ def validate_suggestion(op_type: str, params: dict) -> dict | None:
     """The operation as {type, params} if it is valid, otherwise None.
 
     Histogram matching to an image comes back with "reference" (a name from
-    REFERENCES) instead of reference_id; the browser resolves it.
+    REFERENCES) instead of reference_id; the browser resolves it. apply_to
+    is written among the params, where the browser keeps it, and only when
+    it is not "rgb".
     """
     if op_type not in PARAM_MODELS or not isinstance(params, dict):
         return None
+    apply_to = params.get("apply_to", "rgb")
+    apply_to = apply_to.strip().lower() if isinstance(apply_to, str) else apply_to
+    params = {k: v for k, v in params.items() if k != "apply_to"}
     reference = None
     if op_type == "histogram_matching":
         reference = params.get("reference")
@@ -124,7 +133,7 @@ def validate_suggestion(op_type: str, params: dict) -> dict | None:
             reference = reference.strip().lower()
             params["reference_id"] = "named"  # stands in for the id while checking the rest
     try:
-        op = _OPERATION_ADAPTER.validate_python({"type": op_type, "params": params})
+        op = _OPERATION_ADAPTER.validate_python({"type": op_type, "apply_to": apply_to, "params": params})
     except ValidationError:
         return None
     out = op.params.model_dump(exclude={"seed"})
@@ -134,4 +143,6 @@ def validate_suggestion(op_type: str, params: dict) -> dict | None:
             out["reference"] = reference
             out.pop("mean", None)  # the Gaussian's values mean nothing here
             out.pop("std", None)
+    if op.apply_to != "rgb":
+        out["apply_to"] = op.apply_to
     return {"type": op_type, "params": out}

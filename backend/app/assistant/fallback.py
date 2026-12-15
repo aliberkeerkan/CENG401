@@ -53,6 +53,11 @@ ALIASES = {
 }
 
 
+# histogram tools reshape each channel's histogram on its own on RGB, which
+# moves the colours; on a colour image they are suggested on Y instead
+LUMA_TOOLS = {"histogram_matching", "histogram_equalization"}
+
+
 def _plain(text: str) -> str:
     text = text.lower().replace("ı", "i")
     text = unicodedata.normalize("NFKD", text)
@@ -103,6 +108,10 @@ def suggest(m: dict | None, question: str = "") -> tuple[list[str], list[dict]]:
     raw: list[tuple[str, dict, str]] = []
     for op_type in requested_tools(question):
         params, reason = _requested(op_type, m)
+        # on a colour image the histogram tools work on the luma, so the colours stay
+        if op_type in LUMA_TOOLS and m is not None and not m["grayscale"]:
+            params = {**params, "apply_to": "y"}
+            reason += " Applied to Y (YCbCr luma), so only the brightness changes and the colours stay."
         raw.append((op_type, params, reason))
     if m is None:
         return findings, _valid(raw)

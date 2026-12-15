@@ -137,6 +137,7 @@ function paramSummary(params) {
   return Object.entries(params || {})
     .map(([k, v]) => {
       if (k === "reference") return `reference = ${REFERENCE_LABEL[v] || v}`;
+      if (k === "apply_to") return v === "y" ? "on Y (luma, colours kept)" : v === "v" ? "on V (value, colours kept)" : "on RGB";
       return `${k} = ${typeof v === "number" ? +v.toFixed(3) : v}`;
     })
     .join(", ");
