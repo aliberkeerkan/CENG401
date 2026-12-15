@@ -37,6 +37,15 @@ and keeps the colour; the formula panel shows how the colour is put back, the hi
 the step "on Y" / "on V", and the preview of such a step always comes from the backend.
 The Camera tab offers both as well.
 
+## Histograms
+
+Basic tools has **Histogram equalization** and **Histogram matching** (to a Gaussian with
+μ and σ, or to a built-in sample used as the reference). While one of them is open, or right
+after one was applied, the histogram of the original appears under the original and the
+histogram of the result under the result: luma, R/G/B lines for colour images, the
+cumulative histogram dashed and, for matching, the wanted histogram dashed in orange. Both
+tools have the Apply to switch, so equalizing Y or V keeps the colours.
+
 ## Camera
 
 The Camera tab (Edit / Compare / Camera) processes a live camera picture. Choose the camera

@@ -13,7 +13,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import basic, color, detection, features, filters, frequency, geometry, noise
+from . import basic, color, detection, features, filters, frequency, geometry, histogram, noise
 from . import fast as fast_ops
 from .geometry import OperationError
 
@@ -65,6 +65,8 @@ OPERATIONS: dict[str, OpSpec] = {
     "corner_detection": OpSpec(detection.corner_detection),
     "keypoint_detection": OpSpec(features.keypoint_detection),
     "color_space": OpSpec(color.color_space),
+    "histogram_equalization": OpSpec(histogram.histogram_equalization),
+    "histogram_matching": OpSpec(histogram.histogram_matching),
 }
 
 

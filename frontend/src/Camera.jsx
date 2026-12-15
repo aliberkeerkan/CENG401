@@ -13,7 +13,11 @@ const WINDOW_LIMIT = 7;
 
 // The tools the camera offers, by category.
 export const CAMERA_GROUPS = [
-  { id: "basic", label: "Basic tools", tools: ["grayscale", "color_space", "brightness", "contrast", "gaussian_blur", "sharpen"] },
+  {
+    id: "basic", label: "Basic tools",
+    tools: ["grayscale", "color_space", "brightness", "contrast", "histogram_equalization", "histogram_matching",
+      "gaussian_blur", "sharpen"],
+  },
   {
     id: "noise", label: "Noise",
     tools: ["salt_pepper_noise", "quantization_noise", "uniform_noise", "rayleigh_noise",

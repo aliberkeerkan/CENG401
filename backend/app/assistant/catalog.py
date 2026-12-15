@@ -15,8 +15,9 @@ from pydantic import TypeAdapter, ValidationError
 from ..schemas import Operation
 
 # Tools the assistant never suggests: crop and resize need coordinates or
-# sizes chosen by the user, not by an image diagnosis.
-EXCLUDED = {"crop", "resize"}
+# sizes chosen by the user, not by an image diagnosis, and histogram matching
+# needs a reference image that only the user can choose.
+EXCLUDED = {"crop", "resize", "histogram_matching"}
 
 _OPERATION_ADAPTER = TypeAdapter(Operation)
 

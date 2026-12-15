@@ -246,6 +246,19 @@ const TOOLS = {
     ],
     describe: "Classic line detectors, no machine learning. The method works on the gray levels; the lines are drawn in red over the dimmed colour image, or over what the detector sees.",
   },
+  histogram_equalization: {
+    label: "Histogram equalization", heavy: true, backendOnly: true,
+    sliders: [],
+    describe: "Maps each level through the cumulative histogram, so the levels spread over 0–255 and the cumulative histogram of the result is close to a straight line (Gonzalez–Woods 3.3.1). The histograms appear under the images.",
+  },
+  histogram_matching: {
+    label: "Histogram matching", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "mean", min: 0, max: 255, step: 1, name: "μ (mean of the wanted histogram)" },
+      { key: "std", min: 1, max: 128, step: 1, name: "σ (spread of the wanted histogram)" },
+    ],
+    describe: "Histogram specification (Gonzalez–Woods 3.3.2): equalize the input, then map back through the inverse of the wanted histogram's cumulative sum. The wanted histogram is a Gaussian or the histogram of a reference image; it is drawn dashed under the result.",
+  },
   color_space: {
     label: "Color spaces", heavy: true, backendOnly: true,
     sliders: [],
@@ -298,7 +311,8 @@ const TOOLS = {
 const CATEGORIES = [
   {
     id: "basic", label: "Basic tools",
-    tools: ["crop", "resize", "grayscale", "color_space", "brightness", "contrast", "gaussian_blur", "sharpen"],
+    tools: ["crop", "resize", "grayscale", "color_space", "brightness", "contrast",
+      "histogram_equalization", "histogram_matching", "gaussian_blur", "sharpen"],
   },
   {
     id: "noise", label: "Noise",
@@ -516,7 +530,7 @@ function writeSession(value) {
 
 // tools that have no "do nothing" value: show their default effect on open
 const PREVIEW_ON_OPEN = new Set([
-  "color_space", "gaussian_blur", "sharpen", "median",
+  "color_space", "histogram_equalization", "histogram_matching", "gaussian_blur", "sharpen", "median",
   "arithmetic_mean", "geometric_mean", "harmonic_mean",
   "minimum", "maximum", "midpoint", "alpha_trimmed_mean", "adaptive_median",
   "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
@@ -530,6 +544,7 @@ const PREVIEW_ON_OPEN = new Set([
 // only, keeping the colour (the same list as CHANNEL_OPS in backend/app/schemas.py)
 const CHANNEL_TOOLS = new Set([
   "brightness", "contrast", "gaussian_blur", "sharpen",
+  "histogram_equalization", "histogram_matching",
   "median", "arithmetic_mean", "geometric_mean", "harmonic_mean", "minimum", "maximum",
   "midpoint", "alpha_trimmed_mean", "adaptive_median",
   "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
@@ -548,6 +563,13 @@ const COLOR_CHANNELS = {
   ycbcr: [["y", "Y (luma)"], ["cb", "Cb (blue difference)"], ["cr", "Cr (red difference)"]],
 };
 
+// the tools that show histograms under the images
+const HIST_TOOLS = new Set(["histogram_equalization", "histogram_matching"]);
+
+// Reference images of histogram matching, by their image_id on the backend:
+// { image, label }, kept for this page so the wanted histogram can be drawn.
+const referenceImages = new Map();
+
 // these recompute only when Apply is pressed, never on a slider change.
 // Applying the same one again replaces the last step instead of stacking.
 const APPLY_ONLY = new Set(["line_detection", "edge_detection", "corner_detection", "keypoint_detection"]);
@@ -556,6 +578,8 @@ function defaultParams(tool, img) {
   const w = img ? img.width : 1, h = img ? img.height : 1;
   switch (tool) {
     case "color_space": return { space: "ycbcr", channel: "y", view: "channel" };
+    case "histogram_equalization": return {};
+    case "histogram_matching": return { target: "gaussian", mean: 128, std: 40 };
     case "crop":
       return { x: Math.round(w * 0.1), y: Math.round(h * 0.1), width: Math.max(1, Math.round(w * 0.8)), height: Math.max(1, Math.round(h * 0.8)) };
     case "resize": return { width: w, height: h, method: "bilinear", lock: true };
@@ -638,7 +662,8 @@ function isNeutral(tool, p, img) {
 // parameters sent to the backend (UI-only fields removed)
 function opParams(tool, p) {
   if (tool === "resize") return { width: p.width, height: p.height, method: p.method };
-  const { apply_to: _target, ...rest } = p;
+  const { apply_to: _target, reference_label: _label, ...rest } = p;
+  if (tool === "histogram_matching" && rest.target !== "image") delete rest.reference_id;
   return rest;
 }
 
@@ -848,6 +873,14 @@ function formulaTex(tool, params, img) {
         default:
           return null;
       }
+    }
+    case "histogram_equalization":
+      return "s_k=T(r_k)=(L-1)\\sum_{j=0}^{k}p_r(r_j)=\\frac{255}{MN}\\sum_{j=0}^{k}n_j";
+    case "histogram_matching": {
+      const wanted = params.target === "image"
+        ? "p_z=p_{\\text{ref}}"
+        : `p_z(z)\\propto e^{-(z-${fmt(params.mean, 0)})^2/(2\\cdot ${fmt(params.std, 0)}^2)}`;
+      return `\\begin{aligned} s_k&=T(r_k)=(L-1)\\textstyle\\sum_{j=0}^{k}p_r(r_j)\\\\ G(z_q)&=(L-1)\\textstyle\\sum_{i=0}^{q}p_z(z_i),\\quad ${wanted}\\\\ z_q&=G^{-1}(s_k)\\ \\text{(closest }G(z_q)\\text{)} \\end{aligned}`;
     }
     case "color_space": {
       if (params.view === "spectrum") {
@@ -1089,6 +1122,14 @@ function opLabel(op) {
 function baseLabel(op) {
   const p = op.params || {};
   switch (op.type) {
+    case "histogram_equalization": return "Histogram equalization";
+    case "histogram_matching": {
+      if (p.target === "image") {
+        const ref = p.reference_label || referenceImages.get(p.reference_id)?.label || "reference image";
+        return `Histogram matching → ${ref}`;
+      }
+      return `Histogram matching → Gaussian μ = ${fmt(p.mean, 0)}, σ = ${fmt(p.std, 0)}`;
+    }
     case "color_space": {
       const name = (COLOR_CHANNELS[p.space] || []).find(([k]) => k === p.channel)?.[1] || p.channel;
       const view = p.view === "spectrum" ? " spectrum" : p.view === "false_color" ? " (false colour)" : "";
@@ -1149,6 +1190,120 @@ function NumberField({ label, value, min, max, onChange }) {
       <input type="number" value={value} min={min} max={max}
         onChange={(e) => onChange(clampInt(e.target.value, min, max))} />
     </label>
+  );
+}
+
+// Histogram matching: pick one of the built-in samples as the reference.
+// It is uploaded like any image; its image_id goes into the step.
+function ReferencePicker({ params, setParams }) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const chosen = BUILTIN_SAMPLES.find((x) => x.label === params.reference_label)?.id || "";
+  async function choose(id) {
+    const sample = BUILTIN_SAMPLES.find((x) => x.id === id);
+    if (!sample) return;
+    setLoading(true);
+    setError("");
+    try {
+      const { imageId, image } = await uploadFromUrl(sample.url, sample.file);
+      referenceImages.set(imageId, { image, label: sample.label });
+      setParams({ ...params, target: "image", reference_id: imageId, reference_label: sample.label });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <>
+      <label className="select inline">
+        <span>Reference</span>
+        <select value={chosen} disabled={loading} onChange={(e) => choose(e.target.value)}>
+          <option value="" disabled>Choose a sample image…</option>
+          {BUILTIN_SAMPLES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+        </select>
+      </label>
+      {loading && <p className="hint">Uploading the reference…</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {!params.reference_id && !loading && <p className="hint">The result takes on the brightness distribution of the reference.</p>}
+    </>
+  );
+}
+
+// 256-bin histograms of an ImageData: luma (Eq. 6) and R, G, B
+function histograms(img) {
+  const y = new Float64Array(256), r = new Float64Array(256), g = new Float64Array(256), b = new Float64Array(256);
+  const d = img.data;
+  let gray = true;
+  for (let i = 0; i < d.length; i += 4) {
+    r[d[i]]++; g[d[i + 1]]++; b[d[i + 2]]++;
+    y[Math.min(255, Math.floor(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] + 0.5))]++;
+    if (gray && (d[i] !== d[i + 1] || d[i + 1] !== d[i + 2])) gray = false;
+  }
+  const n = d.length / 4;
+  let mean = 0;
+  for (let k = 0; k < 256; k++) mean += k * y[k] / n;
+  let v = 0;
+  for (let k = 0; k < 256; k++) v += (k - mean) ** 2 * y[k] / n;
+  return { y, r, g, b, n, gray, mean, std: Math.sqrt(v) };
+}
+
+// the wanted histogram of matching, scaled to n pixels (luma of a reference)
+function wantedHistogram(params, n) {
+  if (!params) return null;
+  if (params.target === "image") {
+    const ref = referenceImages.get(params.reference_id);
+    if (!ref) return null;
+    const h = histograms(ref.image).y;
+    const scale = n / ref.image.width / ref.image.height;
+    return Array.from(h, (x) => x * scale);
+  }
+  const w = Array.from({ length: 256 }, (_, z) => Math.exp(-((z - params.mean) ** 2) / (2 * params.std ** 2)));
+  const sum = w.reduce((a, x) => a + x, 0) || 1;
+  return w.map((x) => x * n / sum);
+}
+
+const HW = 256, HH = 110;
+
+function HistogramChart({ image, title, wanted }) {
+  const h = useMemo(() => (image ? histograms(image) : null), [image]);
+  if (!h) return null;
+  // the height scale ignores the single tallest bin, so one spike
+  // (pure black, say) does not flatten everything else
+  const sorted = Array.from(h.y).sort((a, c) => c - a);
+  const top = Math.max(sorted[1] || sorted[0] || 1, ...(wanted || [0]).map((x) => x * 0.9), 1);
+  const yOf = (v) => HH - Math.min(1, v / top) * (HH - 4);
+  const area = `0,${HH} ` + Array.from(h.y, (v, k) => `${k + 0.5},${yOf(v).toFixed(1)}`).join(" ") + ` ${HW},${HH}`;
+  const line = (arr) => Array.from(arr, (v, k) => `${k + 0.5},${yOf(v).toFixed(1)}`).join(" ");
+  let cum = 0;
+  const cdf = Array.from(h.y, (v, k) => { cum += v; return `${k + 0.5},${(HH - (cum / h.n) * (HH - 4)).toFixed(1)}`; }).join(" ");
+  return (
+    <figure className="frame hist-frame">
+      <figcaption>
+        <span>{title}</span>
+        <span className="note">mean {h.mean.toFixed(1)} · σ {h.std.toFixed(1)}</span>
+      </figcaption>
+      <svg className="hist-chart" viewBox={`0 0 ${HW} ${HH}`} preserveAspectRatio="none" role="img"
+        aria-label={`${title}: mean ${h.mean.toFixed(1)}, standard deviation ${h.std.toFixed(1)}`}>
+        <polygon className="hist-area" points={area} />
+        {!h.gray && (
+          <>
+            <polyline className="hist-r" points={line(h.r)} />
+            <polyline className="hist-g" points={line(h.g)} />
+            <polyline className="hist-b" points={line(h.b)} />
+          </>
+        )}
+        {wanted && <polyline className="hist-wanted" points={line(wanted)} />}
+        <polyline className="hist-cdf" points={cdf} />
+      </svg>
+      <div className="hist-axis"><span>0</span><span>128</span><span>255</span></div>
+      <div className="hist-legend">
+        <span><i className="sw area" />{h.gray ? "histogram" : "luma Y"}</span>
+        {!h.gray && <span><i className="sw rgb" />R, G, B</span>}
+        <span><i className="sw cdf" />cumulative</span>
+        {wanted && <span><i className="sw wanted" />wanted p_z</span>}
+      </div>
+    </figure>
   );
 }
 
@@ -1352,6 +1507,20 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
           )}
         </>
       )}
+      {tool === "histogram_matching" && (
+        <>
+          <div className="mode-row" role="tablist" aria-label="Wanted histogram">
+            {[["gaussian", "Gaussian"], ["image", "Reference image"]].map(([k, name]) => (
+              <button key={k} type="button" role="tab" aria-selected={params.target === k}
+                className={"mode" + (params.target === k ? " on" : "")}
+                onClick={() => setParams({ ...params, target: k })}>
+                {name}
+              </button>
+            ))}
+          </div>
+          {params.target === "image" && <ReferencePicker params={params} setParams={setParams} />}
+        </>
+      )}
       {tool === "color_space" && (
         <>
           <div className="mode-row" role="tablist" aria-label="Color space">
@@ -1435,6 +1604,7 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
       )}
       {t.sliders.map((s) => {
         if (s.key === "n" && params.kind !== "butterworth") return null;
+        if (tool === "histogram_matching" && params.target === "image") return null;
         if (s.methods && !s.methods.includes(params.method)) return null;
         // with zero_mean on, the mean a + √(πb/4) is subtracted, so a has
         // no effect at all — disable the slider and say why
@@ -2087,6 +2257,17 @@ export default function App() {
                 />
               </div>
               {tool === "crop" && <p className="hint">Drag on the processed image to select the area to keep.</p>}
+              {(HIST_TOOLS.has(tool) || (!tool && HIST_TOOLS.has(ops[ops.length - 1]?.type))) && (
+                <div className="pair hist-pair">
+                  <HistogramChart image={original} title="Original histogram" />
+                  <HistogramChart
+                    image={shown}
+                    title={preview ? "Result histogram (preview)" : "Result histogram"}
+                    wanted={tool === "histogram_matching" && preview
+                      ? wantedHistogram(params, shown.width * shown.height) : null}
+                  />
+                </div>
+              )}
             </section>
 
           </div>

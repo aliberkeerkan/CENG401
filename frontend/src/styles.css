@@ -236,6 +236,27 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .apply-to .mode-row { margin-top: 0.35rem; }
 /* the extra lines of the formula when a tool works on Y or V */
 .formula-apply-to { display: block; margin-top: 0.45rem; padding-top: 0.45rem; border-top: 1px dotted var(--line); font-size: 0.92em; }
+/* a block, so the formula auto-fit can measure its width (an inline .math measures 0) */
+.formula-apply-to .math { display: block; }
+
+/* histograms under the original and the result (equalization, matching) */
+.hist-pair { margin-top: 1rem; }
+.hist-frame { padding-bottom: 0.6rem; }
+.hist-chart { display: block; width: calc(100% - 1.6rem); height: 130px; margin: 0.7rem 0.8rem 0; background: var(--paper); border-radius: 4px; }
+.hist-chart polyline { fill: none; vector-effect: non-scaling-stroke; stroke-width: 1.4; }
+.hist-area { fill: var(--accent); opacity: 0.55; }
+.hist-r { stroke: #d64545; opacity: 0.5; stroke-width: 1 !important; }
+.hist-g { stroke: #2f9e44; opacity: 0.5; stroke-width: 1 !important; }
+.hist-b { stroke: #3b6fd6; opacity: 0.5; stroke-width: 1 !important; }
+.hist-cdf { stroke: var(--ink); stroke-dasharray: 4 3; opacity: 0.8; }
+.hist-wanted { stroke: #e8890c; stroke-width: 2 !important; stroke-dasharray: 6 3; }
+.hist-axis { display: flex; justify-content: space-between; margin: 0.15rem 0.8rem 0; font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hist-legend { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; margin: 0.4rem 0.8rem 0; font-size: 0.76rem; color: var(--muted); }
+.hist-legend .sw { display: inline-block; width: 14px; height: 0; margin-right: 0.35rem; vertical-align: middle; border-top: 2px solid; }
+.hist-legend .sw.area { height: 8px; border: 0; background: var(--accent); opacity: 0.55; }
+.hist-legend .sw.rgb { border-image: linear-gradient(90deg, #d64545 33%, #2f9e44 33% 66%, #3b6fd6 66%) 1; }
+.hist-legend .sw.cdf { border-top-style: dashed; border-color: var(--ink); }
+.hist-legend .sw.wanted { border-top-style: dashed; border-color: #e8890c; }
 
 /* one-click method switch, e.g. the five edge detectors */
 .mode-row { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.8rem; }

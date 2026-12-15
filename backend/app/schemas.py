@@ -320,6 +320,26 @@ class KeypointDetectionParams(BaseModel):
         return self
 
 
+class HistogramMatchingParams(BaseModel):
+    """Histogram specification (G&W 3.3.2): r -> G^{-1}(T(r)) for a wanted histogram p_z."""
+
+    target: Literal["gaussian", "image"] = Field(
+        default="gaussian", description="The wanted histogram: a Gaussian, or the histogram of a reference image",
+    )
+    mean: float = Field(default=128, ge=0, le=255, description="Mean mu of the Gaussian p_z")
+    std: float = Field(default=40, ge=1, le=128, description="Standard deviation sigma of the Gaussian p_z")
+    reference_id: str | None = Field(
+        default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$",
+        description="image_id of the reference image (from /upload) when target is image",
+    )
+
+    @model_validator(mode="after")
+    def reference_given(self):
+        if self.target == "image" and not self.reference_id:
+            raise ValueError("Choose a reference image for histogram matching.")
+        return self
+
+
 class ColorSpaceParams(BaseModel):
     """The Color spaces tool: one channel of HSV or YCbCr (Gonzalez & Woods, Ch. 6)."""
 
@@ -343,6 +363,7 @@ class ColorSpaceParams(BaseModel):
 # colour tool itself and the detectors (which draw on the image) always see RGB.
 CHANNEL_OPS = frozenset({
     "brightness", "contrast", "gaussian_blur", "sharpen",
+    "histogram_equalization", "histogram_matching",
     "median", "arithmetic_mean", "geometric_mean", "harmonic_mean", "minimum", "maximum",
     "midpoint", "alpha_trimmed_mean", "adaptive_median",
     "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
@@ -364,6 +385,16 @@ class OpBase(BaseModel):
         if self.apply_to != "rgb" and getattr(self, "type", None) not in CHANNEL_OPS:
             raise ValueError(f"{self.type} always works on RGB; apply_to must be rgb.")
         return self
+
+
+class HistogramEqualizationOp(OpBase):
+    type: Literal["histogram_equalization"]
+    params: EmptyParams | None = None
+
+
+class HistogramMatchingOp(OpBase):
+    type: Literal["histogram_matching"]
+    params: HistogramMatchingParams
 
 
 class ColorSpaceOp(OpBase):
@@ -577,7 +608,7 @@ Operation = Annotated[
         DenoiseSaltPepperOp, DenoiseUniformOp, DenoiseQuantizationOp, DenoisePoissonOp,
         DenoiseGaussianOp, DenoiseRayleighOp, DenoiseExponentialOp, DenoiseGammaOp,
         LineDetectionOp, EdgeDetectionOp, CornerDetectionOp, KeypointDetectionOp,
-        ColorSpaceOp,
+        ColorSpaceOp, HistogramEqualizationOp, HistogramMatchingOp,
     ],
     Field(discriminator="type"),
 ]
