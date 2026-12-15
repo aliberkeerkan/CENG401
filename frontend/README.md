@@ -25,6 +25,7 @@ networks in Windows Firewall.
 | `src/imageOps.js` | Operations for instant previews: crop (4), resize (5), grayscale (6), brightness (8), contrast stretching, Gaussian blur (10), median (33); histogram statistics (12–14). Same results as the backend |
 | `src/api.js` | API layer. Talks to the FastAPI backend; simulates it in the browser if the backend is not running |
 | `src/App.jsx` (backend-only tools) | Salt & pepper (18), quantization (22), Rayleigh (24), uniform (25), exponential (26), gamma / speckle (20)–(21) and Poisson (19) noise; a Denoise category for salt & pepper, Poisson, quantization and uniform; sharpen (unsharp mask); arithmetic (27), geometric (28) and harmonic (29) mean filters; min (31), max (32), midpoint (34), alpha-trimmed mean (35) and adaptive median (5.4.3) filters; band-reject (40), band-pass (41), Wiener (44) and a 1-D Kalman smoother; an Advanced tools category with line detection (six classic methods chosen from a menu: G&W masks, SHT with a Hough-space view, PHT, LSD, EDLines, Hessian ridges; no ML) and edge detection with five methods chosen from buttons (Sobel, Prewitt, Roberts, LoG, Canny), Harris–Stephens corner detection and keypoint detection with five methods chosen from buttons (KAZE, AKAZE, ORB — Oriented FAST and Rotated BRIEF, SIFT — Scale-Invariant Feature Transform, SURF; circles show scale, orientation and octave). ORB exposes its pyramid and FAST/score controls; SIFT exposes contrast, edge, sigma and its own three-layer octave default. Line, edge, corner and keypoint detection update the image only when Apply is pressed; Apply again replaces that step. Preview and apply always run on the FastAPI backend — these tools are disabled ("needs backend") when the backend is not connected. Hovering the processed image reads the pixel coordinate and its value. |
+| `src/persist.js` | Keeps the latest uploaded file in IndexedDB, so a session can be restored after a backend restart |
 | `src/styles.css` | Styles (light/dark theme) |
 
 ## Colour
@@ -40,11 +41,22 @@ The Camera tab offers both as well.
 ## Histograms
 
 Basic tools has **Histogram equalization** and **Histogram matching** (to a Gaussian with
-μ and σ, or to a built-in sample used as the reference). While one of them is open, or right
+μ and σ, or to a reference image: the original before the steps, or a built-in sample). While one of them is open, or right
 after one was applied, the histogram of the original appears under the original and the
 histogram of the result under the result: luma, R/G/B lines for colour images, the
 cumulative histogram dashed and, for matching, the wanted histogram dashed in orange. Both
-tools have the Apply to switch, so equalizing Y or V keeps the colours.
+tools have the Apply to switch, so equalizing Y or V keeps the colours. Ask AI can suggest
+both; a matching suggestion names its reference ("Lenna", "Original image"), and Open tool
+uploads it.
+
+## Session
+
+The tab keeps its session in sessionStorage: the image, the applied steps and redo list, the
+open tool with its unapplied values, the Ask AI panel and its conversation (`src/Assistant.jsx`).
+When the browser reloads the tab (Edge and Chrome put background tabs to sleep and reload
+them on return), all of it comes back. If the backend restarted meanwhile and lost the image,
+it is uploaded again: a built-in sample from its file, an uploaded file from IndexedDB
+(`src/persist.js`, the latest image only), and the matching references with it.
 
 ## Camera
 

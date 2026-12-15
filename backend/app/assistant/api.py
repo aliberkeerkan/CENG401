@@ -99,14 +99,17 @@ async def _image(payload: ChatPayload, file: UploadFile | None) -> np.ndarray | 
     return out
 
 
-def _fallback_reply(m: dict | None, reason: str) -> ChatResponse:
-    if m is None:
+def _fallback_reply(m: dict | None, reason: str, question: str = "") -> ChatResponse:
+    findings, suggestions = fallback.suggest(m, question)
+    if m is None and not suggestions:
         return ChatResponse(
             mode="fallback", reply="The AI model is not available right now, and without an image the "
             "automatic measurements cannot suggest a tool. Attach an image to get measurement-based suggestions.",
             suggestions=[], notice=reason)
-    findings, suggestions = fallback.suggest(m)
-    reply = "Automatic measurement result (not AI):\n\n" + "\n".join(f"- {f}" for f in findings)
+    if m is None:
+        reply = "The AI model is not available right now. Here is the tool you asked for (not AI):"
+    else:
+        reply = "Automatic measurement result (not AI):\n\n" + "\n".join(f"- {f}" for f in findings)
     return ChatResponse(mode="fallback", reply=reply, suggestions=[Suggestion(**s) for s in suggestions],
                         measurements=m, notice=reason)
 
@@ -127,13 +130,14 @@ async def chat(payload: str = Form(...), file: UploadFile | None = File(None)):
     rgb = await _image(req, file)
     m = await run_in_threadpool(measure, rgb) if rgb is not None else None
 
+    question = req.messages[-1].text
     if not gemini.configured():
-        return _fallback_reply(m, "No Gemini API key is set on the server, so the answer comes from the automatic measurements.")
+        return _fallback_reply(m, question=question, reason="No Gemini API key is set on the server, so the answer comes from the automatic measurements.")
     jpeg = _model_jpeg(rgb) if rgb is not None else None
     try:
         answer = await run_in_threadpool(gemini.ask, [msg.model_dump() for msg in req.messages], jpeg, m)
     except gemini.AssistantUnavailable as e:
-        return _fallback_reply(m, f"{e} The answer comes from the automatic measurements.")
+        return _fallback_reply(m, f"{e} The answer comes from the automatic measurements.", question)
 
     suggestions = []
     for s in answer["suggestions"]:

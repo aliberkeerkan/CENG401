@@ -6,6 +6,7 @@ import {
   onStatus, checkBackend, API_URL,
 } from "./api.js";
 import { BUILTIN_SAMPLES } from "./builtinSamples.js";
+import { keepOriginalFile, keptOriginalFile } from "./persist.js";
 import { applyOp, sampleImage, gaussianKernel, rgbRange } from "./imageOps.js";
 import ComparePanel from "./Compare.jsx";
 import CameraPanel from "./Camera.jsx";
@@ -506,11 +507,13 @@ const NOISE_TOOLS = new Set([
 
 const newSeed = () => Math.floor(Math.random() * 2 ** 32);
 
-// The working session (image id and applied steps) is kept in this tab's
-// sessionStorage. When the browser reloads the tab, for example after
-// Edge put it to sleep, the image is fetched from the backend again and
-// the steps are re-applied. Storage can be unavailable; then nothing is
-// saved and the app works as before.
+// The working session (image id, applied steps, the open tool with its
+// unapplied values, the Ask AI panel) is kept in this tab's sessionStorage.
+// When the browser reloads the tab, for example after Edge put it to sleep,
+// the image is fetched from the backend again and the steps are re-applied;
+// if the backend restarted meanwhile, the image is uploaded again (see
+// uploadAgain). The Ask AI conversation is kept by Assistant.jsx. Storage
+// can be unavailable; then nothing is saved and the app works as before.
 const SESSION_KEY = "imagelab-session";
 
 function readSession() {
@@ -526,6 +529,60 @@ function writeSession(value) {
     if (value) sessionStorage.setItem(SESSION_KEY, JSON.stringify(value));
     else sessionStorage.removeItem(SESSION_KEY);
   } catch { /* storage unavailable */ }
+}
+
+const newChatKey = () => Math.random().toString(36).slice(2, 10);
+
+// The image of a saved session uploaded again (the backend forgot it):
+// a built-in sample from its file, the synthetic sample by drawing it
+// again, a user's file from IndexedDB. null if there is no way.
+async function uploadAgain(saved) {
+  if (saved.origin === "synthetic") return uploadSample(sampleImage());
+  const sample = BUILTIN_SAMPLES.find((x) => x.id === saved.sampleId);
+  if (sample) return uploadFromUrl(sample.url, sample.file);
+  const file = await keptOriginalFile();
+  return file ? upload(file) : null;
+}
+
+// Bring back the reference images of histogram matching after a reload:
+// fetch them from the backend, or upload a built-in sample again (adding
+// old id -> new id to ids). Returns the ids that could not be restored.
+async function restoreReferences(saved, ids, original) {
+  const labels = saved.refLabels || {};
+  const wanted = new Set();
+  for (const op of [...(saved.ops || []), ...(saved.redo || []), { type: saved.tool, params: saved.params }]) {
+    if (op?.type === "histogram_matching" && op.params?.target === "image" && op.params.reference_id) {
+      wanted.add(op.params.reference_id);
+    }
+  }
+  const missing = new Set();
+  for (const ref of wanted) {
+    const label = labels[ref] || "reference image";
+    if (ids.has(ref)) { // the image being edited, uploaded again
+      referenceImages.set(ids.get(ref), { image: original, label });
+      continue;
+    }
+    const image = await fetchOriginal(ref);
+    if (image) {
+      referenceImages.set(ref, { image, label });
+      continue;
+    }
+    const sample = BUILTIN_SAMPLES.find((x) => x.label === label);
+    if (sample) {
+      const again = await uploadFromUrl(sample.url, sample.file);
+      ids.set(ref, again.imageId);
+      referenceImages.set(again.imageId, { image: again.image, label });
+    } else {
+      missing.add(ref);
+    }
+  }
+  return missing;
+}
+
+function remapReference(op, ids) {
+  const ref = op.params?.reference_id;
+  if (op.type !== "histogram_matching" || !ids.has(ref)) return op;
+  return { ...op, params: { ...op.params, reference_id: ids.get(ref) } };
 }
 
 // tools that have no "do nothing" value: show their default effect on open
@@ -569,6 +626,23 @@ const HIST_TOOLS = new Set(["histogram_equalization", "histogram_matching"]);
 // Reference images of histogram matching, by their image_id on the backend:
 // { image, label }, kept for this page so the wanted histogram can be drawn.
 const referenceImages = new Map();
+const ORIGINAL_REFERENCE = "Original image";
+
+// The params of a matching reference given by name: "original" (the image
+// being edited) or a built-in sample's id, as the Ask AI suggestions and the
+// reference menu name it. A sample is uploaded like any image.
+async function referenceParams(name, source) {
+  if (name === "original") {
+    if (!source?.imageId) throw new Error("There is no original image to use as the reference.");
+    referenceImages.set(source.imageId, { image: source.image, label: ORIGINAL_REFERENCE });
+    return { target: "image", reference_id: source.imageId, reference_label: ORIGINAL_REFERENCE };
+  }
+  const sample = BUILTIN_SAMPLES.find((x) => x.id === name);
+  if (!sample) throw new Error(`Unknown reference image "${name}".`);
+  const { imageId, image } = await uploadFromUrl(sample.url, sample.file);
+  referenceImages.set(imageId, { image, label: sample.label });
+  return { target: "image", reference_id: imageId, reference_label: sample.label };
+}
 
 // these recompute only when Apply is pressed, never on a slider change.
 // Applying the same one again replaces the last step instead of stacking.
@@ -1193,21 +1267,20 @@ function NumberField({ label, value, min, max, onChange }) {
   );
 }
 
-// Histogram matching: pick one of the built-in samples as the reference.
-// It is uploaded like any image; its image_id goes into the step.
-function ReferencePicker({ params, setParams }) {
+// Histogram matching: pick the original or one of the built-in samples as
+// the reference. A sample is uploaded like any image; its image_id goes into
+// the step. source is the image being edited ({ imageId, image }), absent
+// in the camera view.
+function ReferencePicker({ params, setParams, source }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const chosen = BUILTIN_SAMPLES.find((x) => x.label === params.reference_label)?.id || "";
+  const chosen = params.reference_label === ORIGINAL_REFERENCE ? "original"
+    : BUILTIN_SAMPLES.find((x) => x.label === params.reference_label)?.id || "";
   async function choose(id) {
-    const sample = BUILTIN_SAMPLES.find((x) => x.id === id);
-    if (!sample) return;
     setLoading(true);
     setError("");
     try {
-      const { imageId, image } = await uploadFromUrl(sample.url, sample.file);
-      referenceImages.set(imageId, { image, label: sample.label });
-      setParams({ ...params, target: "image", reference_id: imageId, reference_label: sample.label });
+      setParams({ ...params, ...(await referenceParams(id, source)) });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -1219,7 +1292,8 @@ function ReferencePicker({ params, setParams }) {
       <label className="select inline">
         <span>Reference</span>
         <select value={chosen} disabled={loading} onChange={(e) => choose(e.target.value)}>
-          <option value="" disabled>Choose a sample image…</option>
+          <option value="" disabled>Choose a reference image…</option>
+          {source?.imageId && <option value="original">{ORIGINAL_REFERENCE} (before the steps)</option>}
           {BUILTIN_SAMPLES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
         </select>
       </label>
@@ -1309,7 +1383,7 @@ function HistogramChart({ image, title, wanted }) {
 
 // limits: largest slider values by key (the camera caps the window);
 // camera: hides the noise-pattern button, the camera draws a new one per frame
-function ToolControls({ tool, params, setParams, img, limits = {}, camera = false }) {
+function ToolControls({ tool, params, setParams, img, limits = {}, camera = false, source = null }) {
   const t = TOOLS[tool];
   if (tool === "crop") {
     const set = (k, v) => {
@@ -1518,7 +1592,7 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
               </button>
             ))}
           </div>
-          {params.target === "image" && <ReferencePicker params={params} setParams={setParams} />}
+          {params.target === "image" && <ReferencePicker params={params} setParams={setParams} source={source} />}
         </>
       )}
       {tool === "color_space" && (
@@ -1663,6 +1737,8 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
 
 export default function App() {
   const [imageId, setImageId] = useState(null);
+  const [origin, setOrigin] = useState("file");
+  const [chatKey, setChatKey] = useState(null);
   const [original, setOriginal] = useState(null);
   const [committed, setCommitted] = useState(null);
   const [ops, setOps] = useState([]);
@@ -1705,11 +1781,20 @@ export default function App() {
   useEffect(() => { checkBackend(); }, []);
 
   // keep the session up to date; only images stored on the backend can be
-  // restored (in the offline mode they live in this page only)
+  // restored (in the offline mode they live in this page only). Nothing is
+  // written while a restore is running, so a second reload in the middle
+  // still finds the whole session.
+  const restoring = useRef(false);
   useEffect(() => {
-    if (!imageId || backend !== "server") return;
-    writeSession({ imageId, fileName, sampleId: selectedSampleId, ops, redo, category, toolsOpen });
-  }, [imageId, fileName, selectedSampleId, ops, redo, category, toolsOpen, backend]);
+    if (!imageId || backend !== "server" || restoring.current) return;
+    const refLabels = {};
+    for (const [id, r] of referenceImages) refLabels[id] = r.label;
+    writeSession({
+      imageId, fileName, sampleId: selectedSampleId, origin, chatKey, ops, redo, category, toolsOpen, aiOpen,
+      tool, params: tool ? params : null, dirty, refLabels,
+    });
+  }, [imageId, fileName, selectedSampleId, origin, chatKey, ops, redo, category, toolsOpen, aiOpen,
+    tool, params, dirty, backend]);
 
   // after a reload, bring the last session back once the backend answers
   const restoreTried = useRef(false);
@@ -1718,26 +1803,62 @@ export default function App() {
     restoreTried.current = true;
     const saved = readSession();
     if (!saved || original) return;
+    restoring.current = true;
     (async () => {
       setBusy(true);
       try {
-        const img = await fetchOriginal(saved.imageId);
+        // old image_id -> new one, for images uploaded again below
+        const ids = new Map();
+        let id = saved.imageId;
+        let img = await fetchOriginal(id);
+        let note = "Restored your last session.";
         if (!img) {
-          writeSession(null);
-          setError("The backend was restarted, so your last image is gone. Load it again to continue.");
-          return;
+          // the backend restarted and forgot it: upload the same image again
+          const again = await uploadAgain(saved);
+          if (!again) {
+            writeSession(null);
+            setError("The backend was restarted, so your last image is gone. Load it again to continue.");
+            return;
+          }
+          ids.set(id, again.imageId);
+          id = again.imageId;
+          img = again.image;
+          note = "Restored your last session. The backend had restarted, so the image was uploaded again.";
         }
-        start(saved.imageId, img, "Restored your last session.", saved.fileName, saved.sampleId);
-        if (saved.ops?.length) {
-          setCommitted(await processImage(saved.imageId, saved.ops));
-          setOps(saved.ops);
+        const missing = await restoreReferences(saved, ids, img);
+        const fix = (op) => remapReference(op, ids);
+        let ops = (saved.ops || []).map(fix);
+        let redo = (saved.redo || []).map(fix);
+        // a step whose reference image is gone cannot run: keep the steps before it
+        const cut = ops.findIndex((op) => missing.has(op.params?.reference_id));
+        if (cut >= 0) {
+          ops = ops.slice(0, cut);
+          redo = [];
+          note += ` The steps from step ${cut + 1} on were dropped: their reference image is gone.`;
         }
-        setRedo(saved.redo || []);
+        start(id, img, note, saved.fileName, saved.sampleId, { origin: saved.origin, chatKey: saved.chatKey });
+        let out = img;
+        if (ops.length) {
+          out = await processImage(id, ops);
+          setCommitted(out);
+          setOps(ops);
+        }
+        setRedo(redo);
         setCategory(saved.category ?? null);
         setToolsOpen(saved.toolsOpen ?? true);
+        setAiOpen(!!saved.aiOpen);
+        // the tool that was open, with its unapplied values
+        const p = saved.params && remapReference({ type: saved.tool, params: saved.params }, ids).params;
+        if (saved.tool && TOOLS[saved.tool] && p && !missing.has(p.reference_id)) {
+          keepFor.current = out; // the new-result effect must not reset these values
+          setTool(saved.tool);
+          setParams(p);
+          setDirty(!!saved.dirty);
+        }
       } catch (e) {
         setError(e.message);
       } finally {
+        restoring.current = false;
         setBusy(false);
       }
     })();
@@ -1836,8 +1957,12 @@ export default function App() {
     return () => clearTimeout(timer.current);
   }, [committed, tool, params, neutral, dirty, backend, imageId, ops]);
 
-  function start(id, img, note = "", name = "image", sampleId = "") {
+  // origin: how the image was loaded ("file", "sample", "synthetic"), so a
+  // restore can upload it again; chatKey: the Ask AI conversation of this image
+  function start(id, img, note = "", name = "image", sampleId = "", { origin = "file", chatKey = newChatKey() } = {}) {
     setImageId(id);
+    setOrigin(origin);
+    setChatKey(chatKey);
     setFileName(name.replace(/\.[^.]+$/, "") || "image");
     setExported("");
     setOriginal(img);
@@ -1854,6 +1979,7 @@ export default function App() {
     try {
       const { imageId: id, image, scaled } = await upload(file);
       start(id, image, scaled ? "Large image: reduced to 1600 px on the longest side." : "", file.name);
+      keepOriginalFile(file);
     } catch (e) {
       setError(e.message);
     }
@@ -1864,7 +1990,8 @@ export default function App() {
     setError("");
     try {
       const { imageId: id, image, scaled } = await uploadFromUrl(sample.url, sample.file);
-      start(id, image, scaled ? "Large image: reduced to 1600 px on the longest side." : "", sample.file, sample.id);
+      start(id, image, scaled ? "Large image: reduced to 1600 px on the longest side." : "", sample.file, sample.id,
+        { origin: "sample" });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -1875,7 +2002,7 @@ export default function App() {
   async function loadSample() {
     try {
       const { imageId: id, image } = await uploadSample(sampleImage());
-      start(id, image, "", "sample");
+      start(id, image, "", "sample", "", { origin: "synthetic" });
     } catch (e) {
       setError(e.message);
     }
@@ -1903,11 +2030,24 @@ export default function App() {
   // "Open tool" on an AI suggestion: open the tool in the tools panel with the
   // suggested values (kept inside the sliders' range and step); the user
   // sees the formula and the preview, and applies it or not
-  function openSuggestion(s) {
+  async function openSuggestion(s) {
     const cat = CATEGORIES.find((c) => c.tools.includes(s.type));
     const spec = TOOLS[s.type];
     if (!cat || !spec) return;
-    const p = { ...defaultParams(s.type, committed), ...s.params };
+    const { reference, ...suggested } = s.params || {};
+    const p = { ...defaultParams(s.type, committed), ...suggested };
+    // matching to a named reference: upload it (or take the original) first
+    if (s.type === "histogram_matching" && p.target === "image") {
+      setBusy(true);
+      try {
+        Object.assign(p, await referenceParams(reference, { imageId, image: original }));
+      } catch (e) {
+        setError(e.message);
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
     for (const sl of spec.sliders || []) {
       if (typeof p[sl.key] !== "number") continue;
       const stepped = Math.round((p[sl.key] - sl.min) / sl.step) * sl.step + sl.min;
@@ -2199,7 +2339,8 @@ export default function App() {
                         </div>
                         <p className="hint"><TexBits text={t.describe} /></p>
 
-                        <ToolControls tool={tool} params={params} setParams={editParams} img={committed} />
+                        <ToolControls tool={tool} params={params} setParams={editParams} img={committed}
+                          source={imageId ? { imageId, image: original } : null} />
 
                         {APPLY_ONLY.has(tool) && (
                           <p className="hint">The image updates only when you press Apply. Pressing Apply again replaces this step.</p>
@@ -2276,6 +2417,7 @@ export default function App() {
             open={aiOpen}
             onClose={() => setAiOpen(false)}
             imageId={imageId}
+            chatKey={chatKey}
             ops={ops}
             committed={committed}
             original={original}

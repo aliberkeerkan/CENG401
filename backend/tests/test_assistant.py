@@ -4,6 +4,8 @@ call is replaced, so the suite runs offline and spends no quota."""
 
 import io
 import json
+import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -11,9 +13,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.assistant import gemini
-from app.assistant.catalog import catalog_text, validate_suggestion
+from app.assistant.catalog import REFERENCES, catalog_text, validate_suggestion
 from app.assistant.diagnostics import measure
-from app.assistant.fallback import suggest
+from app.assistant.fallback import requested_tools, suggest
 from app.main import app
 
 client = TestClient(app)
@@ -123,7 +125,58 @@ def test_validate_suggestion_accepts_valid_and_drops_invalid():
     assert noise is not None and "seed" not in noise["params"]
 
 
+def test_catalog_offers_histogram_matching_with_named_references():
+    text = catalog_text()
+    assert "- histogram_matching" in text and "- histogram_equalization" in text
+    assert "reference_id" not in text  # the model names the reference, it never sees ids
+    assert '"original"' in text and '"lenna"' in text
+
+
+def test_matching_suggestion_names_its_reference():
+    gauss = validate_suggestion("histogram_matching", {"target": "gaussian", "mean": 120, "std": 50})
+    assert gauss == {"type": "histogram_matching", "params": {"target": "gaussian", "mean": 120, "std": 50}}
+    ref = validate_suggestion("histogram_matching", {"target": "image", "reference": "Lenna"})
+    assert ref == {"type": "histogram_matching", "params": {"target": "image", "reference": "lenna"}}
+    # an invented name or a raw id is dropped
+    assert validate_suggestion("histogram_matching", {"target": "image", "reference": "img_1234abcd"}) is None
+    assert validate_suggestion("histogram_matching", {"target": "image", "reference_id": "img_1234abcd"}) is None
+    assert validate_suggestion("histogram_matching", {"target": "gaussian", "std": 500}) is None
+
+
+def test_reference_names_are_the_built_in_samples():
+    """REFERENCES must list the ids of frontend/src/builtinSamples.js (plus "original")."""
+    js = Path(__file__).resolve().parents[2] / "frontend" / "src" / "builtinSamples.js"
+    if not js.exists():
+        pytest.skip("frontend not next to the backend")
+    ids = set(re.findall(r'id:\s*"([^"]+)"', js.read_text(encoding="utf-8")))
+    assert set(REFERENCES) - {"original"} == ids
+
+
 # ---------- rule-based fallback ----------
+
+def test_requested_tools_are_found_in_english_and_turkish():
+    assert requested_tools("hayır histogram matching kullanmak istiyorum") == ["histogram_matching"]
+    assert requested_tools("Histogram EŞİTLEME yap, sonra medyan") == ["histogram_equalization", "median"]
+    assert requested_tools("histogram eşleştirme nasıl yapılır") == ["histogram_matching"]
+    assert requested_tools("Which filter should I use to enhance this image?") == []
+    assert requested_tools("Bu görseldeki gürültüyü nasıl temizlerim?") == []
+
+
+def test_fallback_puts_the_requested_tool_first():
+    dark = scene() * 0.35  # dark and narrow, so contrast would be the measured suggestion
+    findings, suggestions = suggest(measure(dark), "hayır histogram matching kullanmak istiyorum")
+    assert suggestions[0]["type"] == "histogram_matching"
+    p = suggestions[0]["params"]
+    assert p["target"] == "gaussian" and p["mean"] == 128 and 40 <= p["std"] <= 60
+    assert any(s["type"] == "contrast" for s in suggestions)  # the measured finding still follows
+    assert any("low contrast" in f for f in findings)
+
+
+def test_fallback_answers_a_named_tool_without_an_image():
+    findings, suggestions = suggest(None, "histogram equalization uygula")
+    assert [s["type"] for s in suggestions] == ["histogram_equalization"] and findings == []
+
+
 
 def test_fallback_suggests_median_for_salt_pepper():
     findings, suggestions = suggest(measure(with_salt_pepper(scene())))
@@ -203,8 +256,50 @@ def test_chat_falls_back_when_no_model_answers(monkeypatch):
     assert body["suggestions"][0]["type"] == "denoise_gaussian"
 
 
+def test_chat_fallback_follows_the_question(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def busy(*_):
+        raise gemini.AssistantUnavailable("No Gemini model answered (fake: 503).")
+
+    monkeypatch.setattr(gemini, "ask", busy)
+    r = chat({"messages": [{"role": "user", "text": "histogram matching kullanmak istiyorum"}], "attach": "file"},
+             file=png(scene() * 0.35))
+    assert r.json()["suggestions"][0]["type"] == "histogram_matching"
+
+
+def test_busy_models_are_tried_once_more(monkeypatch):
+    """Every model 503: the chain runs a second time; another error: no retry."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODELS", "m1,m2")
+    monkeypatch.setattr(gemini, "RETRY_DELAY_S", 0)
+    calls = []
+
+    def fake_try(client, model, contents, config, reasons):
+        calls.append(model)
+        if len(calls) <= 2:
+            reasons.append(f"{model}: 503 UNAVAILABLE")
+            return None
+        return {"reply": "ok", "suggestions": [], "model": model}
+
+    monkeypatch.setattr(gemini, "_try", fake_try)
+    assert gemini.ask([{"role": "user", "text": "?"}], None, None)["model"] == "m1"
+    assert calls == ["m1", "m2", "m1"]
+
+    calls.clear()
+
+    def rate_limited(client, model, contents, config, reasons):
+        calls.append(model)
+        reasons.append(f"{model}: 429 RESOURCE_EXHAUSTED")
+
+    monkeypatch.setattr(gemini, "_try", rate_limited)
+    with pytest.raises(gemini.AssistantUnavailable):
+        gemini.ask([{"role": "user", "text": "?"}], None, None)
+    assert calls == ["m1", "m2"]
+
+
 def test_chat_without_image_and_without_key():
-    r = chat({"messages": [{"role": "user", "text": "What is a median filter?"}]})
+    r = chat({"messages": [{"role": "user", "text": "What does a spatial filter do?"}]})
     body = r.json()
     assert r.status_code == 200 and body["mode"] == "fallback"
     assert body["suggestions"] == [] and body["measurements"] is None

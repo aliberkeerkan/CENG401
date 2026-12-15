@@ -87,10 +87,16 @@ areas, per channel), the Laplacian variance (blur), luma percentiles
 D/D_max for `band_reject`). The image (at most 768 px) and these numbers go to
 Gemini, which may suggest only the tools above; every suggestion is checked
 against `schemas.py` and dropped if invalid. The models in `GEMINI_MODELS`
-are tried in order (rate limit, overload or timeout: the next one). If none
-answers, or no key is set, `assistant/fallback.py` answers from the
-measurements with fixed rules, marked as not AI. Nothing is stored; the
-browser sends the whole conversation each time.
+are tried in order (rate limit, overload or timeout: the next one); when
+every model was only overloaded (503), the chain is tried once more after
+2 s. If none answers, or no key is set, `assistant/fallback.py` answers from
+the measurements with fixed rules, marked as not AI; a tool named in the
+question ("histogram matching", "eşitleme") comes first there. Histogram
+matching to an image is suggested with a reference name (`original` or a
+built-in sample id, `catalog.REFERENCES`) instead of an `image_id`, which
+the model cannot know; the browser uploads that image when the suggestion
+is opened. Nothing is stored; the browser sends the whole conversation each
+time.
 
 ## Structure
 

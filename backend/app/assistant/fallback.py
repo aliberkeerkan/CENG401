@@ -13,9 +13,16 @@ images with known added noise (clean images vs. noisy ones):
   noise_sigma   >= 6       clean photos mostly 0.5-3, added std 10-13 measured 10-13.5
   blur_score    <  100     clean images 267 and above, Gaussian blur sigma 3 gave 2-27
   p99 - p1      <  150     a narrow luma range: low contrast
+
+A tool named in the question ("histogram matching", "eşitleme", "median")
+is suggested first, with values taken from the measurements where it has
+any, so the answer follows what the user asked for.
 """
 
-from .catalog import validate_suggestion
+import re
+import unicodedata
+
+from .catalog import PARAM_MODELS, validate_suggestion
 
 IMPULSE_MIN = 0.005
 PERIODIC_MIN = 25.0
@@ -31,10 +38,74 @@ def _odd(x: float, low: int = 3, high: int = 15) -> int:
     return max(low, min(high, n))
 
 
-def suggest(m: dict) -> tuple[list[str], list[dict]]:
+# Other names users write for a tool (English and Turkish), besides the
+# tool's own name with spaces ("gaussian blur"). Compared without accents
+# and case, so "eşleme" also matches "esleme".
+ALIASES = {
+    "histogram_matching": ["histogram matching", "matching", "histogram specification", "specification",
+                           "eslestirme", "esleme", "eslestir", "histogram esle"],
+    "histogram_equalization": ["equalization", "equalisation", "equalize", "equalise", "esitleme", "esitle"],
+    "contrast": ["contrast stretching", "kontrast"],
+    "gaussian_blur": ["gaussian blur", "gauss blur", "bulaniklastir"],
+    "sharpen": ["unsharp", "keskinlestir", "netlestir"],
+    "median": ["median filter", "medyan"],
+    "grayscale": ["gray scale", "griye", "gri ton", "siyah beyaz"],
+}
+
+
+def _plain(text: str) -> str:
+    text = text.lower().replace("ı", "i")
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def requested_tools(question: str) -> list[str]:
+    """Tools the question names, in the order they appear."""
+    q = _plain(question or "")
+    found: list[tuple[int, str]] = []
+    for op_type in PARAM_MODELS:
+        names = [op_type.replace("_", " ")] + ALIASES.get(op_type, [])
+        hits = [m.start() for n in names for m in re.finditer(r"\b" + re.escape(n), q)]
+        if hits:
+            found.append((min(hits), op_type))
+    # "histogram matching" also contains "histogram", never "equalization",
+    # so the two do not collide; keep each tool once, first mention first
+    return [t for _, t in sorted(found)]
+
+
+def _requested(op_type: str, m: dict | None) -> tuple[dict, str]:
+    """Parameters and reason for a tool the user asked for by name."""
+    if op_type == "histogram_matching":
+        mean, std = 128, 50
+        if m is not None:
+            # a dark or bright image moves to mid-gray; a narrow range gets a wide Gaussian
+            spread = m["p99"] - m["p1"]
+            std = 55 if spread < 150 else 45
+            now = f"now mean {m['mean']:.0f}, std {m['std']:.0f}, most levels in [{m['p1']:.0f}, {m['p99']:.0f}]"
+        else:
+            now = "no image attached, so general values"
+        return ({"target": "gaussian", "mean": mean, "std": std},
+                f"You asked for histogram matching ({now}). A Gaussian target with mu = {mean} puts the "
+                f"brightness at mid-gray and sigma = {std} spreads the levels over most of 0-255. Raise mu "
+                "for a brighter result, lower sigma for a softer one.")
+    if op_type == "histogram_equalization":
+        return ({}, "You asked for histogram equalization: s_k = (L-1) * CDF(r_k) spreads the gray levels "
+                    "so the histogram becomes as flat as possible. It has no parameters.")
+    if op_type == "contrast" and m is not None and m["p99"] > m["p1"]:
+        lo, hi = round(m["p1"]), round(m["p99"])
+        return ({"r_min": lo, "r_max": hi}, f"You asked for contrast stretching: [{lo}, {hi}] is mapped onto [0, 255].")
+    return ({}, "You asked for this tool; it opens with its default values, adjust them with the sliders.")
+
+
+def suggest(m: dict | None, question: str = "") -> tuple[list[str], list[dict]]:
     """(findings as sentences, suggested operations with a reason each)."""
     findings: list[str] = []
     raw: list[tuple[str, dict, str]] = []
+    for op_type in requested_tools(question):
+        params, reason = _requested(op_type, m)
+        raw.append((op_type, params, reason))
+    if m is None:
+        return findings, _valid(raw)
 
     if m["impulse_ratio"] >= IMPULSE_MIN:
         pct = m["impulse_ratio"] * 100
@@ -75,11 +146,19 @@ def suggest(m: dict) -> tuple[list[str], list[dict]]:
             raw.append(("contrast", {"r_min": lo, "r_max": hi},
                         f"Contrast stretching maps [{lo}, {hi}] onto the full range [0, 255]."))
 
-    suggestions = []
-    for op_type, params, reason in raw:
-        op = validate_suggestion(op_type, params)
-        if op is not None:
-            suggestions.append({**op, "reason": reason})
     if not findings:
         findings.append("No strong noise, blur, periodic pattern or contrast problem was measured.")
-    return findings, suggestions[:4]
+    return findings, _valid(raw)
+
+
+def _valid(raw: list[tuple[str, dict, str]]) -> list[dict]:
+    """The valid suggestions, each tool once, at most four."""
+    suggestions, seen = [], set()
+    for op_type, params, reason in raw:
+        if op_type in seen:
+            continue
+        op = validate_suggestion(op_type, params)
+        if op is not None:
+            seen.add(op_type)
+            suggestions.append({**op, "reason": reason})
+    return suggestions[:4]

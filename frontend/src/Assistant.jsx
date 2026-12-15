@@ -8,10 +8,32 @@
 // tool in the tools panel with the suggested values; the user applies it.
 //
 // The conversation lives in this component and is sent in full with every
-// question; the panel stays mounted while closed, so it is kept.
+// question; the panel stays mounted while closed, so it is kept. It is also
+// written to this tab's sessionStorage under the image's chatKey, so a
+// reload (Edge putting the tab to sleep, say) brings it back; a new image
+// gets a new key and starts a new conversation.
 
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { askAssistant } from "./api.js";
+import { BUILTIN_SAMPLES } from "./builtinSamples.js";
+
+const CHAT_KEY = "imagelab-chat";
+const NOT_WRITTEN = Symbol("not written");
+
+function readChat(key) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(CHAT_KEY) || "null");
+    return saved && saved.key === key && Array.isArray(saved.messages) ? saved.messages : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeChat(key, messages) {
+  try {
+    sessionStorage.setItem(CHAT_KEY, JSON.stringify({ key, messages }));
+  } catch { /* storage unavailable or full: the chat still works, it is just not kept */ }
+}
 
 const svg = {
   width: 18, height: 18, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor",
@@ -109,9 +131,14 @@ function Markdown({ text }) {
   });
 }
 
+const REFERENCE_LABEL = { original: "Original image", ...Object.fromEntries(BUILTIN_SAMPLES.map((x) => [x.id, x.label])) };
+
 function paramSummary(params) {
   return Object.entries(params || {})
-    .map(([k, v]) => `${k} = ${typeof v === "number" ? +v.toFixed(3) : v}`)
+    .map(([k, v]) => {
+      if (k === "reference") return `reference = ${REFERENCE_LABEL[v] || v}`;
+      return `${k} = ${typeof v === "number" ? +v.toFixed(3) : v}`;
+    })
     .join(", ");
 }
 
@@ -182,7 +209,7 @@ function Thinking({ since }) {
   );
 }
 
-export default function AssistantPanel({ open, onClose, imageId, ops, committed, original, tools, onOpenTool, backend }) {
+export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, committed, original, tools, onOpenTool, backend }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   // what goes with the next question: { kind: "result" | "original" | "file", file?, url? } or null
@@ -199,11 +226,29 @@ export default function AssistantPanel({ open, onClose, imageId, ops, committed,
   const originalThumb = useMemo(() => (attach?.kind === "original" ? thumbnail(original) : null), [attach?.kind, original]);
   const attachThumb = attach?.kind === "result" ? resultThumb : attach?.kind === "original" ? originalThumb : attach?.url;
 
-  // a new image starts a new conversation about it
+  // a new image starts a new conversation about it; after a reload the
+  // saved conversation of the same image comes back
   useEffect(() => {
-    setMessages([]);
+    const saved = chatKey ? readChat(chatKey) : [];
+    // a question the reload cut off before its answer arrived
+    if (saved.length && saved[saved.length - 1].role === "user") {
+      saved.push({ role: "assistant", error: "The page reloaded before the answer arrived. Ask again." });
+    }
+    setMessages(saved);
     setAttach({ kind: "result" });
-  }, [imageId]);
+  }, [chatKey]);
+
+  // keep the conversation; skipped on mount and in the render where chatKey
+  // changes, whose messages are not yet the loaded ones (writing them would
+  // wipe the saved conversation before it is read back)
+  const writtenKey = useRef(NOT_WRITTEN);
+  useEffect(() => {
+    if (writtenKey.current !== chatKey) {
+      writtenKey.current = chatKey;
+      return;
+    }
+    if (chatKey) writeChat(chatKey, messages);
+  }, [messages, chatKey]);
 
   useEffect(() => {
     const el = listRef.current;

@@ -15,9 +15,26 @@ from pydantic import TypeAdapter, ValidationError
 from ..schemas import Operation
 
 # Tools the assistant never suggests: crop and resize need coordinates or
-# sizes chosen by the user, not by an image diagnosis, and histogram matching
-# needs a reference image that only the user can choose.
-EXCLUDED = {"crop", "resize", "histogram_matching"}
+# sizes chosen by the user, not by an image diagnosis.
+EXCLUDED = {"crop", "resize"}
+
+# Histogram matching to an image needs that image's upload id, which the
+# model cannot know. It names the reference instead, and the browser uploads
+# that image (or uses the original) when the user opens the suggestion. The
+# names are the ids of the built-in samples (frontend/src/builtinSamples.js).
+REFERENCES = {
+    "original": "the original of the image being edited (brings back its own brightness distribution)",
+    "gauss": "Gauss demo, fine detail",
+    "median": "Median demo, noise and edges",
+    "iso100": "ISO 100, a low-noise photo",
+    "lenna": "Lenna, a balanced classic portrait with mid tones",
+    "ocean": "Ocean texture, smooth regions",
+    "wildcat": "Wildcat detail, a well exposed animal photo",
+    "diagram": "Diagram, flat graphics",
+    "line-railway": "Railway tracks, outdoor photo",
+    "edge-butterfly": "Butterfly, colourful close-up",
+    "corner-cube": "Rubik's cube, strong colours",
+}
 
 _OPERATION_ADAPTER = TypeAdapter(Operation)
 
@@ -71,6 +88,11 @@ def catalog_text() -> str:
         for name, prop in props.items():
             if name == "seed":
                 continue  # the platform picks the noise pattern
+            if name == "reference_id":  # named instead, see REFERENCES
+                names = " | ".join(json.dumps(k) for k in REFERENCES)
+                lines.append(f"    reference: {names} (required when target is \"image\"; "
+                             + "; ".join(f"{k} = {v}" for k, v in REFERENCES.items()) + ")")
+                continue
             if "anyOf" in prop:  # Optional fields
                 prop = {**next((p for p in prop["anyOf"] if p.get("type") != "null"), {}),
                         **{k: v for k, v in prop.items() if k != "anyOf"}}
@@ -85,11 +107,31 @@ def catalog_text() -> str:
 
 
 def validate_suggestion(op_type: str, params: dict) -> dict | None:
-    """The operation as {type, params} if it is valid, otherwise None."""
+    """The operation as {type, params} if it is valid, otherwise None.
+
+    Histogram matching to an image comes back with "reference" (a name from
+    REFERENCES) instead of reference_id; the browser resolves it.
+    """
     if op_type not in PARAM_MODELS or not isinstance(params, dict):
         return None
+    reference = None
+    if op_type == "histogram_matching":
+        reference = params.get("reference")
+        params = {k: v for k, v in params.items() if k not in ("reference", "reference_id")}
+        if params.get("target") == "image":
+            if not isinstance(reference, str) or reference.strip().lower() not in REFERENCES:
+                return None
+            reference = reference.strip().lower()
+            params["reference_id"] = "named"  # stands in for the id while checking the rest
     try:
         op = _OPERATION_ADAPTER.validate_python({"type": op_type, "params": params})
     except ValidationError:
         return None
-    return {"type": op_type, "params": op.params.model_dump(exclude={"seed"})}
+    out = op.params.model_dump(exclude={"seed"})
+    if op_type == "histogram_matching":
+        out.pop("reference_id", None)
+        if out["target"] == "image":
+            out["reference"] = reference
+            out.pop("mean", None)  # the Gaussian's values mean nothing here
+            out.pop("std", None)
+    return {"type": op_type, "params": out}

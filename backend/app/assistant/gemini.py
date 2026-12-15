@@ -8,6 +8,8 @@ Settings come from the environment (backend/.env, loaded in main.py):
                     "gemini-3.6-flash,gemini-3.5-flash-lite". A model that is
                     over its rate limit (429), overloaded (503) or too slow
                     (504 / timeout) hands the question to the next one.
+                    When every model was only overloaded (503/500), the
+                    chain is tried once more after 2 s.
   GEMINI_TIMEOUT_S  seconds to wait for one model, default 60
 
 The model answers in JSON: a reply text plus up to three suggested tools,
@@ -17,6 +19,7 @@ the parameters differ per tool; catalog.validate_suggestion checks them.
 
 import json
 import os
+import time
 
 from pydantic import BaseModel, Field
 
@@ -48,7 +51,8 @@ How to answer:
 - Base the diagnosis on the measurements given with the image, and on what you see. Name the degradation (salt-and-pepper, additive Gaussian-like noise, Poisson, speckle, periodic stripes, blur, low contrast) and say which measurement shows it.
 - Suggest only tools from the list below, with parameters inside the given ranges. Never invent tools, deep-learning methods or outside software. Suggest at most 3, most useful first, and none if the question needs no tool.
 - Explain each suggestion with the idea behind its formula (for example: the median ignores extreme values, so isolated impulses vanish).
-- If the image is already clean, say so instead of suggesting tools.
+- If the user asks for a specific tool (for example histogram matching or equalization), suggest that tool first, with the parameters that suit this image, and explain the choice from the measurements. You may add a better alternative after it, but never replace the requested tool with another one.
+- If the image is already clean, say so instead of suggesting tools, unless the user asked for a tool.
 - If no image is attached, answer from the question alone and suggest tools only when the question makes them clear.
 
 Measurements (computed by the platform, not by you):
@@ -58,6 +62,11 @@ Measurements (computed by the platform, not by you):
 - p1, p99, mean, std: luma statistics; p99 - p1 below 150 means low contrast
 - periodic_peak: how far the strongest Fourier peak rises above its surroundings; above 25 together with periodic_amplitude of 2 gray levels or more means periodic interference (stripes); periodic_peak_radius is its D/D_max, which can be used as c0 of band_reject
 - grayscale: whether the three colour channels are equal
+
+Histograms (G&W 3.3):
+- histogram_equalization has no parameters: it spreads the gray levels so the histogram becomes as flat as possible; strong on dark or low-contrast images, but it can exaggerate noise.
+- histogram_matching with target "gaussian" reshapes the histogram into a Gaussian: mean sets the overall brightness of the result (about 110-140 for a normal exposure), std sets its contrast (about 45-60 spreads the levels over most of 0-255, 20-35 is softer). Choose them from the image: for a dark image (low mean) raise the mean towards mid-gray; for a narrow p1-p99 range use a larger std. Give the numbers and say why.
+- histogram_matching with target "image" copies the brightness distribution of a reference image named with "reference" (never an id). "original" brings back the original's distribution after other steps.
 
 Tools (type, then parameters):
 {catalog}
@@ -104,7 +113,7 @@ def _contents(messages: list[dict], image_jpeg: bytes | None, measurements: dict
 def ask(messages: list[dict], image_jpeg: bytes | None, measurements: dict | None) -> dict:
     """{reply, suggestions: [{type, params, reason}], model}. Raises AssistantUnavailable."""
     from google import genai
-    from google.genai import errors, types
+    from google.genai import types
 
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
@@ -117,31 +126,54 @@ def ask(messages: list[dict], image_jpeg: bytes | None, measurements: dict | Non
     )
     contents = _contents(messages, image_jpeg, measurements)
 
-    reasons = []
-    for model in _models():
+    # A busy model (503) is often free again a moment later: when every
+    # model in the chain was only busy, the chain is tried once more.
+    reasons: list[str] = []
+    for attempt in range(1 + RETRIES):
+        if attempt:
+            if not all(r.endswith(_BUSY) for r in reasons):
+                break
+            time.sleep(RETRY_DELAY_S)
+            reasons = []
+        for model in _models():
+            answer = _try(client, model, contents, config, reasons)
+            if answer is not None:
+                return answer
+    tried = " after a second try" if attempt else ""
+    raise AssistantUnavailable(f"No Gemini model answered{tried} (" + "; ".join(reasons) + ").")
+
+
+_BUSY = ("UNAVAILABLE", "INTERNAL")  # 503 and 500; timeouts are not retried (they already took long)
+RETRIES = 1
+RETRY_DELAY_S = 2.0
+
+
+def _try(client, model: str, contents, config, reasons: list[str]) -> dict | None:
+    """The answer of one model, or None after noting in reasons why it failed."""
+    from google.genai import errors
+
+    try:
+        response = client.models.generate_content(model=model, contents=contents, config=config)
+    except errors.APIError as e:
+        if e.code in (401, 403):
+            raise AssistantUnavailable("The Gemini API key was rejected.") from e
+        reasons.append(f"{model}: {e.code} {e.status or ''}".strip())
+        return None  # 429 rate limit, 503 busy, 504 too slow, other errors: try the next model
+    except Exception as e:  # network errors and client-side timeouts
+        reasons.append(f"{model}: {type(e).__name__}")
+        return None
+    answer = response.parsed if isinstance(response.parsed, _Answer) else None
+    if answer is None:
         try:
-            response = client.models.generate_content(model=model, contents=contents, config=config)
-        except errors.APIError as e:
-            if e.code in (401, 403):
-                raise AssistantUnavailable("The Gemini API key was rejected.") from e
-            reasons.append(f"{model}: {e.code} {e.status or ''}".strip())
-            continue  # 429 rate limit, 503 busy, 504 too slow, other errors: try the next model
-        except Exception as e:  # network errors and client-side timeouts
-            reasons.append(f"{model}: {type(e).__name__}")
+            answer = _Answer.model_validate_json(response.text or "")
+        except ValueError:
+            reasons.append(f"{model}: unreadable answer")
+            return None
+    suggestions = []
+    for s in answer.suggestions[:3]:
+        try:
+            params = json.loads(s.params_json or "{}")
+        except json.JSONDecodeError:
             continue
-        answer = response.parsed if isinstance(response.parsed, _Answer) else None
-        if answer is None:
-            try:
-                answer = _Answer.model_validate_json(response.text or "")
-            except ValueError:
-                reasons.append(f"{model}: unreadable answer")
-                continue
-        suggestions = []
-        for s in answer.suggestions[:3]:
-            try:
-                params = json.loads(s.params_json or "{}")
-            except json.JSONDecodeError:
-                continue
-            suggestions.append({"type": s.type.strip(), "params": params, "reason": s.reason})
-        return {"reply": answer.reply, "suggestions": suggestions, "model": model}
-    raise AssistantUnavailable("No Gemini model answered (" + "; ".join(reasons) + ").")
+        suggestions.append({"type": s.type.strip(), "params": params, "reason": s.reason})
+    return {"reply": answer.reply, "suggestions": suggestions, "model": model}

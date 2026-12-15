@@ -178,7 +178,7 @@ def test_camera_frame_with_equalization():
     assert r.status_code == 200
 
 
-def test_ask_ai_may_suggest_equalization_but_not_matching():
+def test_ask_ai_may_suggest_both_histogram_tools():
     from app.assistant.catalog import PARAM_MODELS, validate_suggestion
-    assert "histogram_equalization" in PARAM_MODELS and "histogram_matching" not in PARAM_MODELS
+    assert "histogram_equalization" in PARAM_MODELS and "histogram_matching" in PARAM_MODELS
     assert validate_suggestion("histogram_equalization", {}) == {"type": "histogram_equalization", "params": {}}
