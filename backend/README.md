@@ -107,7 +107,7 @@ app/
   schemas.py         request/response models (validation)
   storage.py         in-memory image store (prototype)
   imaging/
-    accel.py         CUDA detection for the camera path (CPU otherwise)
+    accel.py         GPU choice for the camera path: CUDA or XPU through PyTorch, CPU otherwise
     io.py            decode uploads (incl. 16-bit TIFF), encode PNG
     ops/
       __init__.py    operation registry and pipeline
@@ -118,6 +118,8 @@ app/
       noise.py       salt-and-pepper (18), Poisson (19), gamma/speckle (20)-(21), quantization (22), Rayleigh (24), uniform (25), exponential (26)
       detection.py   line detection: G&W masks, SHT, PHT, LSD, EDLines, Hessian (Steger); edge detection (Sobel, Prewitt, Roberts, LoG, Canny); Harris corner detection
       features.py    keypoint detection: KAZE, AKAZE, ORB and SIFT (OpenCV), SURF Fast-Hessian + orientation (own, integral image)
+      fast.py        float32 / OpenCV versions of the window and FFT filters for the live camera
+      gpu.py         the camera's FFT filters through PyTorch on a GPU (optional)
   assistant/         Ask AI: POST /assistant/chat
     api.py           the endpoint: attached image, measurements, Gemini or fallback
     diagnostics.py   noise, impulse, blur, contrast and periodic-pattern measurements
@@ -144,9 +146,11 @@ tests/               unit and API tests
 - `GEMINI_MODELS`: the model chain, tried in order.
   Default: `gemini-3.6-flash,gemini-3.5-flash-lite`.
 - `GEMINI_TIMEOUT_S`: seconds to wait for one model. Default: 60.
-- `IMAGELAB_ACCEL`: hardware for the live camera: `auto` (default), `cuda` or `cpu`.
-  `auto` checks for an NVIDIA GPU through CuPy and otherwise uses the CPU; `GET /health`
-  shows the choice under `accel`. CUDA is detected and reported; its operations are the
-  next step, and until then the CPU runs. OpenCL is not used: it helped only the median
-  and the mean, by about a millisecond, and some of OpenCV's OpenCL functions did not
-  match the CPU.
+- `IMAGELAB_ACCEL`: hardware for the live camera: `auto` (default), `cuda`, `xpu` or `cpu`.
+  With PyTorch installed (optional, `requirements-gpu.txt`), `auto` uses an NVIDIA GPU
+  (CUDA), else an Intel GPU (XPU), else the CPU; without PyTorch it is always the CPU.
+  On a GPU, the camera's FFT filters (band-reject, band-pass, Wiener) run there
+  (`imaging/ops/gpu.py`, same results as the CPU up to rare one-level rounding); every
+  other tool and the Edit view stay on the CPU. `GET /health` shows the choice under `accel`.
+  OpenCL is not used: it helped only the median and the mean, by about a millisecond,
+  and some of OpenCV's OpenCL functions did not match the CPU.

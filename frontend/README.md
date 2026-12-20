@@ -76,10 +76,15 @@ keeps it while another tool is tried, and the chain runs on every frame in order
 detection tool replaces detection steps at the end of the chain, so it never runs on another
 detector's drawing.
 
-Frames go to the backend's `/process-frame` with `fast=true` at up to 640 px on the longest
-side, one at a time: a new frame is sent only when the previous result has arrived, so a
-slow filter lowers the frame rate instead of building up a delay. With `fast` the window
-filters use OpenCV versions of the same formulas (`backend/app/imaging/ops/fast.py`). The
+With no tool in the chain, the camera picture is drawn directly at the camera's own frame
+rate, without the backend; the frame rate then reads "· camera". With a tool, frames go to
+the backend's `/process-frame` with `fast=true` at up to 640 px on the longest side. Two
+frames are on their way at once, so the backend computes one while the browser encodes the
+next and draws the previous; each new camera picture is sent once, a result older than the
+one on screen is dropped, and no frame waits in a queue, so a slow filter lowers the frame
+rate instead of building up a delay. With `fast` the window filters use OpenCV versions of
+the same formulas (`backend/app/imaging/ops/fast.py`), and on a machine with a GPU and
+PyTorch the FFT filters run on the GPU (`backend/app/imaging/ops/gpu.py`). The
 camera needs the backend, and a secure page: `http://localhost` works, a LAN address such
 as `http://192.168.1.20:5173` is blocked by the browser unless it is served over https.
 

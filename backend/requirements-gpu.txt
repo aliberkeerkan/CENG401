@@ -1,0 +1,15 @@
+# Optional: run the live camera's FFT filters (band-reject, band-pass, Wiener)
+# on a GPU. The platform works the same without this file; see imaging/accel.py.
+# PyTorch comes from its own index, chosen by the GPU. Install ONE of these
+# (the CUDA version in the address changes with PyTorch releases; the current
+# command is on https://pytorch.org/get-started/locally):
+#
+#   NVIDIA (only the NVIDIA driver is needed, PyTorch brings its CUDA libraries):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu126
+#   Intel Arc / Intel graphics:
+#     pip install torch --index-url https://download.pytorch.org/whl/xpu
+#   No GPU, only to run tests/test_gpu.py (small download):
+#     pip install torch --index-url https://download.pytorch.org/whl/cpu
+#
+# Then start the backend: GET /health shows the GPU under "accel".
+torch>=2.5

@@ -13,6 +13,7 @@ from typing import Callable
 
 import numpy as np
 
+from .. import accel
 from . import basic, color, detection, features, filters, frequency, geometry, histogram, noise
 from . import fast as fast_ops
 from .geometry import OperationError
@@ -70,6 +71,12 @@ OPERATIONS: dict[str, OpSpec] = {
 }
 
 
+def _gpu_ops() -> dict:
+    """ops/gpu.py, imported only once a GPU is in use (it needs PyTorch)."""
+    from . import gpu  # noqa: PLC0415
+    return gpu.GPU
+
+
 def run_pipeline(rgb: np.ndarray, alpha: np.ndarray | None, operations: list,
                  fast: bool = False):
     """Apply operations in order, starting from the original image.
@@ -91,6 +98,8 @@ def run_pipeline(rgb: np.ndarray, alpha: np.ndarray | None, operations: list,
             out, a = both[..., :3], both[..., 3]
         else:
             fn = fast_ops.FAST.get(op.type, spec.fn) if fast else spec.fn
+            if fast and accel.use_gpu() and op.type in _gpu_ops():
+                fn = _gpu_ops()[op.type]  # the camera's FFT filters on the GPU
             target = getattr(op, "apply_to", "rgb")
             if target == "rgb":
                 out = fn(out, **params)
