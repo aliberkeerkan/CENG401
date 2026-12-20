@@ -242,8 +242,8 @@ def test_chat_uses_gemini_and_drops_invalid_suggestions(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     seen = {}
 
-    def fake_ask(messages, image_jpeg, measurements):
-        seen.update(messages=messages, image=image_jpeg, m=measurements)
+    def fake_ask(messages, images, measurements, view="edit"):
+        seen.update(messages=messages, image=images[0][1], m=measurements, view=view)
         return {"reply": "Salt-and-pepper noise; use a median.", "model": "fake-model", "suggestions": [
             {"type": "median", "params": {"size": 3}, "reason": "removes impulses"},
             {"type": "median", "params": {"size": 4}, "reason": "even window, invalid"},
@@ -302,7 +302,7 @@ def test_busy_models_are_tried_once_more(monkeypatch):
         return {"reply": "ok", "suggestions": [], "model": model}
 
     monkeypatch.setattr(gemini, "_try", fake_try)
-    assert gemini.ask([{"role": "user", "text": "?"}], None, None)["model"] == "m1"
+    assert gemini.ask([{"role": "user", "text": "?"}], [], None)["model"] == "m1"
     assert calls == ["m1", "m2", "m1"]
 
     calls.clear()
@@ -313,7 +313,7 @@ def test_busy_models_are_tried_once_more(monkeypatch):
 
     monkeypatch.setattr(gemini, "_try", rate_limited)
     with pytest.raises(gemini.AssistantUnavailable):
-        gemini.ask([{"role": "user", "text": "?"}], None, None)
+        gemini.ask([{"role": "user", "text": "?"}], [], None)
     assert calls == ["m1", "m2"]
 
 
@@ -337,7 +337,7 @@ def test_earlier_suggestions_reach_the_model(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     seen = {}
 
-    def fake_ask(messages, image_jpeg, measurements):
+    def fake_ask(messages, images, measurements, view="edit"):
         seen["messages"] = messages
         return {"reply": "ok", "model": "fake", "suggestions": []}
 
@@ -354,9 +354,128 @@ def test_earlier_suggestions_are_written_into_the_prompt():
     contents = gemini._contents(
         [{"role": "user", "text": "?"},
          {"role": "assistant", "text": "Use contrast.", "suggestions": [{"type": "contrast", "params": {"r_min": 1}}]},
-         {"role": "user", "text": "no"}], None, None)
+         {"role": "user", "text": "no"}], [], None)
     assert 'contrast {"r_min": 1}' in contents[1].parts[0].text
 
 
 def test_prompt_treats_thresholds_as_hints():
     assert "hints, not rules" in gemini.SYSTEM_PROMPT
+
+
+# ---------- views: camera and compare ----------
+
+def test_camera_tools_are_the_camera_tab():
+    """catalog.CAMERA_TOOLS must list the tools of CAMERA_GROUPS in Camera.jsx."""
+    from app.assistant.catalog import CAMERA_TOOLS
+    js = Path(__file__).resolve().parents[2] / "frontend" / "src" / "Camera.jsx"
+    if not js.exists():
+        pytest.skip("frontend not next to the backend")
+    text = js.read_text(encoding="utf-8")
+    block = text[text.index("export const CAMERA_GROUPS"):text.index("];", text.index("export const CAMERA_GROUPS"))]
+    listed = set()
+    for tools_list in re.findall(r"tools:\s*\[([^\]]*)\]", block):
+        listed |= set(re.findall(r'"([a-z_]+)"', tools_list))
+    assert listed == set(CAMERA_TOOLS)
+
+
+def test_camera_catalog_and_limits():
+    text = catalog_text("camera")
+    assert "- median" in text and "size: integer, range [3, 7]" in text
+    assert "- adaptive_median" not in text and '"original"' not in text
+    assert validate_suggestion("median", {"size": 9}, "camera") is None
+    assert validate_suggestion("median", {"size": 7}, "camera") == {"type": "median", "params": {"size": 7}}
+    assert validate_suggestion("adaptive_median", {"s_max": 7}, "camera") is None
+    assert validate_suggestion("adaptive_median", {"s_max": 7}, "edit") is not None
+    # Compare starts every card from the base image: "original" would match it to itself
+    assert validate_suggestion("histogram_matching", {"target": "image", "reference": "original"}, "compare") is None
+    assert validate_suggestion("histogram_matching", {"target": "image", "reference": "lenna"}, "compare") is not None
+
+
+def test_each_view_has_its_prompt():
+    camera, compare = gemini.system_prompt("camera"), gemini.system_prompt("compare")
+    assert "Camera view" in camera and "- adaptive_median" not in camera
+    assert "Compare view" in compare and "- adaptive_median" in compare
+    assert "{view}" not in gemini.system_prompt("edit")
+
+
+def test_camera_question_sends_the_frame_with_its_label(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    seen = {}
+
+    def fake_ask(messages, images, measurements, view="edit"):
+        seen.update(images=images, view=view)
+        return {"reply": "ok", "model": "fake", "suggestions": [
+            {"type": "median", "params": {"size": 5}, "reason": "live"},
+            {"type": "adaptive_median", "params": {"s_max": 7}, "reason": "not in the camera"},
+            {"type": "median", "params": {"size": 9}, "reason": "window too large for live"},
+        ]}
+
+    monkeypatch.setattr(gemini, "ask", fake_ask)
+    r = chat({"messages": [{"role": "user", "text": "?"}], "view": "camera", "attach": "file",
+              "image_label": "Live frame (processed)"}, file=png(with_salt_pepper(scene())))
+    assert r.status_code == 200, r.text
+    assert seen["view"] == "camera" and seen["images"][0][0] == "Live frame (processed)"
+    assert [s["params"] for s in r.json()["suggestions"]] == [{"size": 5}]
+
+
+def compare_payload(image_id, text="Which card is best?"):
+    return {"messages": [{"role": "user", "text": text}], "view": "compare", "attach": "compare",
+            "image_id": image_id, "panels": [
+                {"label": "Base image", "operations": []},
+                {"label": "1 · Median 5×5", "operations": [{"type": "median", "params": {"size": 5}}]},
+                {"label": "2 · Gaussian blur", "operations": [{"type": "gaussian_blur", "params": {"sigma": 0.5}}]},
+            ]}
+
+
+def test_compare_measures_every_card_without_ai():
+    up = client.post("/upload", files={"file": ("a.png", png(with_salt_pepper(scene())), "image/png")}).json()
+    body = chat(compare_payload(up["image_id"], "hangisi daha iyi, median uygula")).json()
+    panels = body["measurements"]["panels"]
+    assert [p["label"] for p in panels] == ["Base image", "1 · Median 5×5", "2 · Gaussian blur"]
+    assert panels[1]["impulse_ratio"] < panels[0]["impulse_ratio"]  # the median removed the impulses
+    assert body["mode"] == "fallback" and "1 · Median 5×5" in body["reply"] and "Least noise" in body["reply"]
+    assert body["suggestions"][0]["type"] == "median"  # the tool the question named
+
+
+def test_compare_sends_every_panel_to_the_model(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    seen = {}
+
+    def fake_ask(messages, images, measurements, view="edit"):
+        seen.update(images=images, m=measurements, view=view)
+        return {"reply": "Card 1 is best.", "model": "fake", "suggestions": []}
+
+    monkeypatch.setattr(gemini, "ask", fake_ask)
+    up = client.post("/upload", files={"file": ("a.png", png(scene()), "image/png")}).json()
+    assert chat(compare_payload(up["image_id"])).status_code == 200
+    assert [label for label, _ in seen["images"]] == ["Base image", "1 · Median 5×5", "2 · Gaussian blur"]
+    assert len(seen["m"]["panels"]) == 3 and seen["view"] == "compare"
+
+
+def test_compare_needs_panels():
+    up = client.post("/upload", files={"file": ("a.png", png(scene()), "image/png")}).json()
+    payload = compare_payload(up["image_id"])
+    payload["panels"] = []
+    assert chat(payload).status_code == 422
+
+
+def test_every_tool_named_in_a_question_gets_valid_values():
+    from app.assistant.catalog import tools
+    from app.assistant.fallback import _requested
+    for view in ("edit", "camera", "compare"):
+        for op_type in tools(view):
+            params, _ = _requested(op_type, None)
+            assert validate_suggestion(op_type, params, view) is not None, (view, op_type, params)
+
+
+def test_compare_does_not_call_a_noisier_card_sharpest():
+    from app.assistant.fallback import compare
+    m = {"impulse_ratio": 0, "p1": 30, "p99": 110, "mean": 60}
+    panels = [{"label": "Base", "noise_sigma": 5, "blur_score": 500, **m},
+              {"label": "1 · median", "noise_sigma": 1.5, "blur_score": 80, **m},
+              {"label": "2 · sharpen", "noise_sigma": 4.5, "blur_score": 900, **m},
+              {"label": "3 · equalize", "noise_sigma": 16, "blur_score": 12000, **m}]
+    findings, _ = compare(panels)
+    summary = next(f for f in findings if f.startswith("Least noise"))
+    assert "Least noise: 1 · median" in summary and "Sharpest of those that did not add noise: 2 · sharpen" in summary
+    assert "More noise than the base: 3 · equalize" in summary

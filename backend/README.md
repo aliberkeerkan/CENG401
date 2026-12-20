@@ -79,7 +79,7 @@ mean, so `a` then has no effect.
 `/process` always applies the full operation list to the stored original,
 so undo/redo only changes the list on the client.
 
-`/assistant/chat` (the Edit view's Ask AI panel) first measures the attached
+`/assistant/chat` (the Ask AI panel of the Edit, Compare and Camera views) first measures the attached
 image in `assistant/diagnostics.py`: isolated black/white pixels
 (salt-and-pepper), the additive noise std (Immerkær's estimate in the flat
 areas, per channel), the Laplacian variance (blur), luma percentiles
@@ -98,6 +98,14 @@ the model cannot know; the browser uploads that image when the suggestion
 is opened. Nothing is stored; the browser sends the whole conversation each
 time, with the tools each earlier answer suggested, so the model knows what
 it proposed. The prompt treats the measurement thresholds as hints, not rules.
+`view` (edit, camera, compare) sets the tools it may suggest and what the
+model is told: the Camera sends the frame of the moment of the question as a
+file and gets only the Camera tab's tools (windows up to 7 x 7,
+`catalog.CAMERA_TOOLS`); Compare sends `attach: "compare"` with `panels`
+(the base image and each card as operation lists), which the backend computes
+from the stored image, measures one by one and sends to the model together,
+each with its label. Without the model, Compare gets the measurements side by
+side with the change against the base.
 
 ## Structure
 

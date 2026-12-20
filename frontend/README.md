@@ -49,10 +49,25 @@ tools have the Apply to switch, so equalizing Y or V keeps the colours. Ask AI c
 both; a matching suggestion names its reference ("Lenna", "Original image"), and Open tool
 uploads it.
 
+## Ask AI
+
+The Ask AI button opens the same chat panel in all three views (`src/Assistant.jsx`), each
+with its own conversation:
+- **Edit**: attaches the current result or the original; Open tool opens a suggestion in the
+  tools panel.
+- **Camera**: attaches the live frame at the moment of the question (as shown, after the
+  chain, or the raw camera picture); it suggests only the Camera tab's tools, and Try on
+  camera opens one on the live picture. Nothing is sent while you do not ask.
+- **Compare**: attaches the base image and every card, which the backend computes and
+  measures one by one, so the answer can compare them; Add as a card puts a suggestion into
+  the next free card.
+
+A file from the computer can be attached in every view.
+
 ## Session
 
 The tab keeps its session in sessionStorage: the image, the applied steps and redo list, the
-open tool with its unapplied values, the Ask AI panel and its conversation (`src/Assistant.jsx`).
+open tool with its unapplied values, the Ask AI panel and the conversation of each view (`src/Assistant.jsx`).
 When the browser reloads the tab (Edge and Chrome put background tabs to sleep and reload
 them on return), all of it comes back. If the backend restarted meanwhile and lost the image,
 it is uploaded again: a built-in sample from its file, an uploaded file from IndexedDB

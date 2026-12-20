@@ -10,7 +10,7 @@ import { keepOriginalFile, keptOriginalFile } from "./persist.js";
 import { applyOp, sampleImage, gaussianKernel, rgbRange } from "./imageOps.js";
 import ComparePanel from "./Compare.jsx";
 import CameraPanel from "./Camera.jsx";
-import AssistantPanel, { SparkleIcon } from "./Assistant.jsx";
+import AssistantPanel, { SparkleIcon, thumbnail } from "./Assistant.jsx";
 
 // Tool definitions. `heavy` tools get a short delay before the preview is
 // computed so dragging a slider stays smooth. `backendOnly` tools are not
@@ -579,6 +579,26 @@ async function restoreReferences(saved, ids, original) {
   return missing;
 }
 
+// The params of an Ask AI suggestion, ready for a tool's controls: the tool's
+// defaults, then the suggested values kept inside the sliders' range and step.
+// A matching reference given by name is uploaded first, or is the image being
+// edited (source). Used by Edit, Compare and Camera; throws if the reference
+// cannot be loaded.
+async function suggestionParams(s, img, source = null) {
+  const spec = TOOLS[s.type];
+  const { reference, ...suggested } = s.params || {};
+  const p = { ...defaultParams(s.type, img), ...suggested };
+  if (s.type === "histogram_matching" && p.target === "image") {
+    Object.assign(p, await referenceParams(reference, source));
+  }
+  for (const sl of spec?.sliders || []) {
+    if (typeof p[sl.key] !== "number") continue;
+    const stepped = Math.round((p[sl.key] - sl.min) / sl.step) * sl.step + sl.min;
+    p[sl.key] = Math.min(sl.max, Math.max(sl.min, +stepped.toFixed(6)));
+  }
+  return p;
+}
+
 function remapReference(op, ids) {
   const ref = op.params?.reference_id;
   if (op.type !== "histogram_matching" || !ids.has(ref)) return op;
@@ -622,6 +642,13 @@ const COLOR_CHANNELS = {
 
 // the tools that show histograms under the images
 const HIST_TOOLS = new Set(["histogram_equalization", "histogram_matching"]);
+
+// the tooltip of the Ask AI button, per view
+const ASK_AI_TITLE = {
+  edit: "Ask AI which tool fits this image",
+  compare: "Ask AI which card works best",
+  camera: "Ask AI about your live picture",
+};
 
 // Reference images of histogram matching, by their image_id on the backend:
 // { image, label }, kept for this page so the wanted histogram can be drawn.
@@ -2027,31 +2054,33 @@ export default function App() {
     closeTool();
   }
 
+  // what Ask AI can attach in the Edit view
+  const editSources = useMemo(() => [
+    {
+      kind: "result", label: "Current result", thumb: () => thumbnail(committed),
+      build: async () => ({ attach: "result", imageId, operations: ops, imageLabel: "Current result (after the applied steps)" }),
+    },
+    {
+      kind: "original", label: "Original image", thumb: () => thumbnail(original),
+      build: async () => ({ attach: "original", imageId, imageLabel: "Original image" }),
+    },
+  ], [committed, original, imageId, ops]);
+
   // "Open tool" on an AI suggestion: open the tool in the tools panel with the
   // suggested values (kept inside the sliders' range and step); the user
   // sees the formula and the preview, and applies it or not
   async function openSuggestion(s) {
     const cat = CATEGORIES.find((c) => c.tools.includes(s.type));
-    const spec = TOOLS[s.type];
-    if (!cat || !spec) return;
-    const { reference, ...suggested } = s.params || {};
-    const p = { ...defaultParams(s.type, committed), ...suggested };
-    // matching to a named reference: upload it (or take the original) first
-    if (s.type === "histogram_matching" && p.target === "image") {
-      setBusy(true);
-      try {
-        Object.assign(p, await referenceParams(reference, { imageId, image: original }));
-      } catch (e) {
-        setError(e.message);
-        return;
-      } finally {
-        setBusy(false);
-      }
-    }
-    for (const sl of spec.sliders || []) {
-      if (typeof p[sl.key] !== "number") continue;
-      const stepped = Math.round((p[sl.key] - sl.min) / sl.step) * sl.step + sl.min;
-      p[sl.key] = Math.min(sl.max, Math.max(sl.min, +stepped.toFixed(6)));
+    if (!cat || !TOOLS[s.type]) return "This tool is not available here.";
+    let p;
+    setBusy(true);
+    try {
+      // a matching reference is uploaded (or the original taken) first
+      p = await suggestionParams(s, committed, { imageId, image: original });
+    } catch (e) {
+      return e.message;
+    } finally {
+      setBusy(false);
     }
     setToolsOpen(true);
     if (category !== cat.id) setNavDir("forward");
@@ -2199,9 +2228,9 @@ export default function App() {
           <button type="button" role="tab" aria-selected={view === "camera"}
             className={view === "camera" ? "on" : ""} onClick={() => setView("camera")}>Camera</button>
         </div>
-        {view === "edit" && original && (
+        {(view === "camera" || original) && (
           <button type="button" className={"ask-ai" + (aiOpen ? " on" : "")} onClick={() => setAiOpen((o) => !o)}
-            aria-expanded={aiOpen} title={aiOpen ? "Close Ask AI" : "Ask AI which tool fits this image"}>
+            aria-expanded={aiOpen} title={aiOpen ? "Close Ask AI" : ASK_AI_TITLE[view]}>
             <SparkleIcon size={17} className="gradient" /> Ask AI
           </button>
         )}
@@ -2236,6 +2265,9 @@ export default function App() {
             toolsOpen={toolsOpen}
             setToolsOpen={setToolsOpen}
             backend={backend}
+            aiOpen={aiOpen}
+            onCloseAi={() => setAiOpen(false)}
+            suggestionParams={suggestionParams}
           />
         </main>
       ) : !original ? (
@@ -2277,6 +2309,10 @@ export default function App() {
             opLabel={opLabel}
             ImageCanvas={ImageCanvas}
             onFeature={onCompareFeature}
+            aiOpen={aiOpen}
+            onCloseAi={() => setAiOpen(false)}
+            chatKey={chatKey}
+            suggestionParams={suggestionParams}
           />
         </main>
       ) : (
@@ -2416,11 +2452,10 @@ export default function App() {
           <AssistantPanel
             open={aiOpen}
             onClose={() => setAiOpen(false)}
-            imageId={imageId}
+            view="edit"
             chatKey={chatKey}
-            ops={ops}
-            committed={committed}
-            original={original}
+            sources={editSources}
+            thumbKey={committed}
             tools={TOOLS}
             onOpenTool={openSuggestion}
             backend={backend}

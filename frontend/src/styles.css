@@ -156,7 +156,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0;
   transition: margin-right 0.36s var(--ease-out); }
 /* with Ask AI closed the images also take the gap before its empty column */
-.work:not(.ai-open) > .stage { margin-right: -1rem; }
+.work:not(.ai-open) > .stage, .work:not(.ai-open) > .camera-stage { margin-right: -1rem; }
 .bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 1rem; }
 
 /* The tools panel stays in view and scrolls on its own (scrollbar hidden,
@@ -290,6 +290,16 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .camera-empty .hint { color: #8a97a3; }
 
 .compare-page { margin-top: 1rem; }
+/* Compare with Ask AI on its right, opening like the Edit view's */
+.compare-layout {
+  --ease-out: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --ai-width: 380px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 0px; gap: 1rem; align-items: start;
+  transition: grid-template-columns 0.36s var(--ease-out);
+}
+.compare-layout.ai-open { grid-template-columns: minmax(0, 1fr) var(--ai-width); }
+.compare-layout > .compare { min-width: 0; transition: margin-right 0.36s var(--ease-out); }
+.compare-layout:not(.ai-open) > .compare { margin-right: -1rem; }
 .compare-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.7rem; align-items: start; margin-top: 0.6rem;
@@ -526,6 +536,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .ai-answer .ai-suggestion p { font-size: 0.84rem; margin: 0.3rem 0 0.45rem; }
 .ai-open-tool { font-size: 0.82rem; padding: 0.3rem 0.7rem; border-color: var(--accent); color: var(--accent); background: transparent; }
 .ai-open-tool:hover:not(:disabled) { background: var(--accent-soft); }
+.ai-open-note { margin: 0.4rem 0 0; font-size: 0.8rem; color: var(--danger, #d9534f); }
 
 /* the input bar, shaped like Gemini's: + on the left, send on the right */
 .ai-composer { padding: 0.6rem 0.8rem 0.7rem; border-top: 1px solid var(--line); }
@@ -575,7 +586,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 @media (max-width: 900px) {
   /* stacked layout: the chat covers the screen from the right instead */
   .work.ai-open, .work.tools-closed.ai-open { grid-template-columns: minmax(0, 1fr); }
-  .work:not(.ai-open) > .stage { margin-right: 0; }
+  .work:not(.ai-open) > .stage, .work:not(.ai-open) > .camera-stage { margin-right: 0; }
+  .compare-layout.ai-open { grid-template-columns: minmax(0, 1fr); }
+  .compare-layout:not(.ai-open) > .compare { margin-right: 0; }
   .ai-panel {
     position: fixed; inset: 0 0 0 auto; z-index: 40; width: min(var(--ai-width), 100vw); height: 100dvh;
     pointer-events: none;

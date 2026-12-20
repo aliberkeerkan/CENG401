@@ -3,6 +3,7 @@
 // The card with the open eye is also shown large above the grid.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { processImage } from "./api.js";
+import AssistantPanel, { thumbnail } from "./Assistant.jsx";
 
 const NUMBERS = [1, 2, 3, 4, 5];
 
@@ -200,6 +201,7 @@ function CompareCard({
 export default function ComparePanel({
   imageId, baseImage, ops, backend,
   tools, categories, defaultParams, makeOp, ToolControls, opLabel, ImageCanvas, onFeature,
+  aiOpen = false, onCloseAi, chatKey, suggestionParams,
 }) {
   const nextId = useRef(1);
   const groups = categories
@@ -281,7 +283,43 @@ export default function ComparePanel({
 
   const ordered = [...panels].sort((a, b) => a.n - b.n);
 
+  // Ask AI: the base image and every card, computed and measured on the
+  // backend from the same steps the cards use; or the base image alone
+  const cardLabel = (p) => `${p.n} · ${readable(opLabel({ type: p.tool, params: p.params }))}`.slice(0, 300);
+  const askSources = [
+    {
+      kind: "cards", label: ordered.length ? "Base image and cards" : "Base image (no cards yet)",
+      thumb: () => thumbnail(baseImage),
+      build: async () => ({
+        attach: "compare", imageId, operations: ops,
+        panels: [
+          { label: "Base image", operations: [] },
+          ...ordered.map((p) => ({ label: cardLabel(p), operations: [makeOp(p.tool, p.params)] })),
+        ],
+      }),
+    },
+    {
+      kind: "base", label: "Base image only", thumb: () => thumbnail(baseImage),
+      build: async () => ({ attach: "result", imageId, operations: ops, imageLabel: "Base image" }),
+    },
+  ];
+
+  // "Add as a card" on an AI suggestion: the tool goes into the next free
+  // card with the suggested values and is shown large above
+  async function openSuggestion(s) {
+    if (!groups.some((c) => c.tools.includes(s.type))) return "This tool is not available in Compare.";
+    const used = new Set(panels.map((p) => p.n));
+    const n = NUMBERS.find((k) => !used.has(k));
+    if (!n) return "All five cards are in use. Remove one, then add this suggestion.";
+    const params = await suggestionParams(s, baseImage);
+    const id = ++nextId.current;
+    setPanels((list) => [...list, { id, n, tool: s.type, params }]);
+    setWatch(id);
+    return undefined;
+  }
+
   return (
+    <div className={"compare-layout" + (aiOpen ? " ai-open" : "")}>
     <section className="compare">
       <p className="hint">
         Each number is one tool applied to the base image on its own, not on top of the others.
@@ -315,5 +353,17 @@ export default function ComparePanel({
         )}
       </div>
     </section>
+    <AssistantPanel
+      open={aiOpen}
+      onClose={onCloseAi}
+      view="compare"
+      chatKey={chatKey}
+      sources={askSources}
+      thumbKey={baseImage}
+      tools={tools}
+      onOpenTool={openSuggestion}
+      backend={backend}
+    />
+    </div>
   );
 }

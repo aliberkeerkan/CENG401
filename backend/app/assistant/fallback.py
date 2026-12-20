@@ -22,7 +22,7 @@ any, so the answer follows what the user asked for.
 import re
 import unicodedata
 
-from .catalog import PARAM_MODELS, validate_suggestion
+from .catalog import tools, validate_suggestion
 
 IMPULSE_MIN = 0.005
 PERIODIC_MIN = 25.0
@@ -64,11 +64,11 @@ def _plain(text: str) -> str:
     return "".join(c for c in text if not unicodedata.combining(c))
 
 
-def requested_tools(question: str) -> list[str]:
-    """Tools the question names, in the order they appear."""
+def requested_tools(question: str, view: str = "edit") -> list[str]:
+    """Tools of the view that the question names, in the order they appear."""
     q = _plain(question or "")
     found: list[tuple[int, str]] = []
-    for op_type in PARAM_MODELS:
+    for op_type in tools(view):
         names = [op_type.replace("_", " ")] + ALIASES.get(op_type, [])
         hits = [m.start() for n in names for m in re.finditer(r"\b" + re.escape(n), q)]
         if hits:
@@ -99,14 +99,45 @@ def _requested(op_type: str, m: dict | None) -> tuple[dict, str]:
     if op_type == "contrast" and m is not None and m["p99"] > m["p1"]:
         lo, hi = round(m["p1"]), round(m["p99"])
         return ({"r_min": lo, "r_max": hi}, f"You asked for contrast stretching: [{lo}, {hi}] is mapped onto [0, 255].")
-    return ({}, "You asked for this tool; it opens with its default values, adjust them with the sliders.")
+    return (_starting_values(op_type), "You asked for this tool; it opens with starting values, adjust them with the sliders.")
 
 
-def suggest(m: dict | None, question: str = "") -> tuple[list[str], list[dict]]:
+# starting values for required parameters of tools asked for by name
+STARTING = {"size": 3, "sigma": 1.0, "noise_std": 10.0, "c0": 0.3, "width": 0.05, "q": 1.0, "r": 10.0,
+            "r_min": 0, "r_max": 255, "amount": 1.0}
+
+
+# tools whose required parameters depend on each other
+STARTING_BY_TOOL = {
+    "uniform_noise": {"a": -20, "b": 20},
+    "rayleigh_noise": {"a": 0, "b": 400},
+    "exponential_noise": {"a": 0.1},
+    "gamma_noise": {"nu": 4},
+}
+
+
+def _starting_values(op_type: str) -> dict:
+    """Values for the parameters a tool requires (the others have defaults)."""
+    if op_type in STARTING_BY_TOOL:
+        return dict(STARTING_BY_TOOL[op_type])
+    schema = tools()[op_type].model_json_schema()
+    out = {}
+    for name in schema.get("required", []):
+        prop = schema["properties"].get(name, {})
+        if name in STARTING:
+            out[name] = STARTING[name]
+        elif "enum" in prop:
+            out[name] = prop["enum"][0]
+        elif "minimum" in prop:
+            out[name] = prop["minimum"]
+    return out
+
+
+def suggest(m: dict | None, question: str = "", view: str = "edit") -> tuple[list[str], list[dict]]:
     """(findings as sentences, suggested operations with a reason each)."""
     findings: list[str] = []
     raw: list[tuple[str, dict, str]] = []
-    for op_type in requested_tools(question):
+    for op_type in requested_tools(question, view):
         params, reason = _requested(op_type, m)
         # on a colour image the histogram tools work on the luma, so the colours stay
         if op_type in LUMA_TOOLS and m is not None and not m["grayscale"]:
@@ -114,7 +145,7 @@ def suggest(m: dict | None, question: str = "") -> tuple[list[str], list[dict]]:
             reason += " Applied to Y (YCbCr luma), so only the brightness changes and the colours stay."
         raw.append((op_type, params, reason))
     if m is None:
-        return findings, _valid(raw)
+        return findings, _valid(raw, view)
 
     if m["impulse_ratio"] >= IMPULSE_MIN:
         pct = m["impulse_ratio"] * 100
@@ -157,17 +188,61 @@ def suggest(m: dict | None, question: str = "") -> tuple[list[str], list[dict]]:
 
     if not findings:
         findings.append("No strong noise, blur, periodic pattern or contrast problem was measured.")
-    return findings, _valid(raw)
+    return findings, _valid(raw, view)
 
 
-def _valid(raw: list[tuple[str, dict, str]]) -> list[dict]:
-    """The valid suggestions, each tool once, at most four."""
+def _valid(raw: list[tuple[str, dict, str]], view: str = "edit") -> list[dict]:
+    """The valid suggestions in the view, each tool once, at most four."""
     suggestions, seen = [], set()
     for op_type, params, reason in raw:
         if op_type in seen:
             continue
-        op = validate_suggestion(op_type, params)
+        op = validate_suggestion(op_type, params, view)
         if op is not None:
             seen.add(op_type)
             suggestions.append({**op, "reason": reason})
     return suggestions[:4]
+
+
+def _change(new: float, old: float) -> str:
+    if abs(old) < 1e-9:
+        return ""
+    pct = (new - old) / old * 100
+    return f" ({pct:+.0f}%)"
+
+
+def compare(panels: list[dict], question: str = "") -> tuple[list[str], list[dict]]:
+    """The Compare view without AI: the measurements of the base image and of
+    each card side by side, the change against the base, and which card is
+    lowest in noise and highest in sharpness. It cannot judge the picture
+    itself, so it names the numbers and leaves the choice to the user."""
+    base, cards = panels[0], panels[1:]
+    findings = [
+        f"{base['label']}: noise sigma {base['noise_sigma']:.1f}, sharpness (Laplacian variance) "
+        f"{base['blur_score']:.0f}, most levels in [{base['p1']:.0f}, {base['p99']:.0f}], mean {base['mean']:.0f}"
+        + (f", {base['impulse_ratio'] * 100:.1f}% impulses" if base["impulse_ratio"] >= IMPULSE_MIN else "") + "."
+    ]
+    for c in cards:
+        findings.append(
+            f"{c['label']}: noise sigma {c['noise_sigma']:.1f}{_change(c['noise_sigma'], base['noise_sigma'])}, "
+            f"sharpness {c['blur_score']:.0f}{_change(c['blur_score'], base['blur_score'])}, "
+            f"levels [{c['p1']:.0f}, {c['p99']:.0f}], mean {c['mean']:.0f}"
+            + (f", {c['impulse_ratio'] * 100:.1f}% impulses" if c["impulse_ratio"] >= IMPULSE_MIN else "") + ".")
+    if len(cards) > 1:
+        quiet = min(cards, key=lambda c: c["noise_sigma"])
+        text = f"Least noise: {quiet['label']}."
+        # noise raises the Laplacian variance too, so sharpness is only
+        # compared among the cards that did not add noise
+        calm = [c for c in cards if c["noise_sigma"] <= base["noise_sigma"] * 1.1]
+        if len(calm) > 1:
+            sharp = max(calm, key=lambda c: c["blur_score"])
+            if sharp is not quiet:
+                text += f" Sharpest of those that did not add noise: {sharp['label']}."
+        louder = [c["label"] for c in cards if c["noise_sigma"] > base["noise_sigma"] * 1.5]
+        if louder:
+            text += f" More noise than the base: {', '.join(louder)}."
+        findings.append(text + " Less noise usually comes with softer edges: choose by what the image needs.")
+    findings.append("Lower noise sigma means less noise; a higher Laplacian variance means sharper edges and "
+                    "detail (noise raises it too); a wider level range means more contrast.")
+    raw = [(t, *_requested(t, base)) for t in requested_tools(question, "compare")]
+    return findings, _valid(raw, "compare")

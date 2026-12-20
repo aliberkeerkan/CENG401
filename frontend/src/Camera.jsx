@@ -4,6 +4,7 @@
 // tool in the chain the camera picture is drawn directly, without the backend.
 import React, { useEffect, useRef, useState } from "react";
 import { processFrame } from "./api.js";
+import AssistantPanel, { thumbnail } from "./Assistant.jsx";
 
 // Frames go to the backend at most this many pixels on the longest side:
 // the filters take time in proportion to the pixels.
@@ -111,6 +112,9 @@ function nextVideoFrame(video) {
 
 const canvasToJpeg = (canvas) => new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY));
 
+// the label of a step without its TeX marks, for the text sent to Ask AI
+const plain = (text) => String(text).replace(/\$([^$]+)\$/g, (_, tex) => tex.replace(/[{}\\]/g, ""));
+
 // Random noise draws a new pattern on every frame, like a real sensor.
 const freshSeeds = (ops) => ops.map((op) => (
   op.params && "seed" in op.params ? { ...op, params: { ...op.params, seed: newSeed() } } : op
@@ -118,7 +122,7 @@ const freshSeeds = (ops) => ops.map((op) => (
 
 export default function CameraPanel({
   tools, defaultParams, opParams, makeOp, isNeutral, opLabel, ToolControls, Formula, TexBits, icons, backend,
-  toolsOpen, setToolsOpen,
+  toolsOpen, setToolsOpen, aiOpen = false, onCloseAi, suggestionParams,
 }) {
   const [devices, setDevices] = useState([]);
   const [deviceId, setDeviceId] = useState("");
@@ -341,12 +345,58 @@ export default function CameraPanel({
     setParams(defaultParams(tool, null));
   }
 
+  // Ask AI: the frame of the moment of the question, as the window shows it
+  // (after the chain) or as the camera gives it
+  async function frameForAi(kind) {
+    if (!running) throw new Error("Start the camera first, then ask about the live picture.");
+    let canvas = viewRef.current;
+    if (kind === "raw") {
+      canvas = document.createElement("canvas");
+      if (!drawVideoFrame(videoRef.current, canvas, MAX_SIDE)) throw new Error("The camera has no picture yet.");
+    }
+    if (!canvas || canvas.width < 2) throw new Error("The camera has no picture yet.");
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+    const s = live.current;
+    const steps = frameOps(s.chain, s.tool, s.params, s.neutral, makeOp);
+    const imageLabel = kind === "raw" || !steps.length
+      ? "Live camera frame, raw (no tools applied)"
+      : `Live camera frame, processed with: ${steps.map((op) => plain(opLabel(op))).join(" → ")}`.slice(0, 300);
+    return { attach: "file", file: new File([blob], "camera-frame.jpg", { type: "image/jpeg" }), imageLabel, thumb: thumbnail(canvas) };
+  }
+
+  const askSources = [
+    { kind: "live", label: "Live frame", thumb: () => thumbnail(viewRef.current), build: () => frameForAi("live") },
+    {
+      kind: "raw", label: "Raw camera (no tools)",
+      thumb: () => {
+        const c = document.createElement("canvas");
+        return drawVideoFrame(videoRef.current, c, 160) ? thumbnail(c) : null;
+      },
+      build: () => frameForAi("raw"),
+    },
+  ];
+
+  // "Try on camera" on an AI suggestion: the tool opens in the tools panel
+  // with the suggested values and runs on the live picture at once
+  async function openSuggestion(s) {
+    const grp = CAMERA_GROUPS.find((x) => x.tools.includes(s.type));
+    if (!grp || !tools[s.type]) return "This tool is not in the Camera tab.";
+    const p = await suggestionParams(s, null);
+    if (typeof p.size === "number") p.size = Math.min(p.size, WINDOW_LIMIT);
+    setToolsOpen(true);
+    if (group !== grp.id) setNavDir("forward");
+    setGroup(grp.id);
+    setTool(s.type);
+    setParams(p);
+    return running ? undefined : "Opened in the tools panel. Start the camera to see it live.";
+  }
+
   const g = CAMERA_GROUPS.find((x) => x.id === group);
   const t = tool ? tools[tool] : null;
   const limits = { size: WINDOW_LIMIT };
 
   return (
-    <div className={"camera-page work" + (toolsOpen ? "" : " tools-closed")}>
+    <div className={"camera-page work" + (toolsOpen ? "" : " tools-closed") + (aiOpen ? " ai-open" : "")}>
       <aside ref={panelRef} className={"tools panel camera-tools" + (toolsOpen ? "" : " closed")} aria-label="Camera and tools">
         {/* the same sliding drawer as the Edit view, open or closed in both */}
         <div className="tools-head">
@@ -472,6 +522,18 @@ export default function CameraPanel({
           </div>
         </figure>
       </section>
+
+      <AssistantPanel
+        open={aiOpen}
+        onClose={onCloseAi}
+        view="camera"
+        chatKey="camera"
+        sources={askSources}
+        thumbKey={running}
+        tools={tools}
+        onOpenTool={openSuggestion}
+        backend={backend}
+      />
 
       {/* the camera feed; drawn from here onto a canvas, never shown itself */}
       <video ref={videoRef} muted playsInline aria-hidden="true"

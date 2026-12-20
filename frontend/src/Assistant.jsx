@@ -7,6 +7,9 @@
 // (marked "not AI"). Each suggestion has an "Open tool" button that opens the
 // tool in the tools panel with the suggested values; the user applies it.
 //
+// The same panel serves the Edit, Compare and Camera views (view): each
+// tells it what can be attached (sources) and has its own conversation.
+//
 // The conversation lives in this component and is sent in full with every
 // question; the panel stays mounted while closed, so it is kept. It is also
 // written to this tab's sessionStorage under the image's chatKey, so a
@@ -17,21 +20,21 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { askAssistant } from "./api.js";
 import { BUILTIN_SAMPLES } from "./builtinSamples.js";
 
-const CHAT_KEY = "imagelab-chat";
+const CHAT_KEY = "imagelab-chat"; // one saved conversation per view: imagelab-chat-edit, ...
 const NOT_WRITTEN = Symbol("not written");
 
-function readChat(key) {
+function readChat(view, key) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(CHAT_KEY) || "null");
+    const saved = JSON.parse(sessionStorage.getItem(`${CHAT_KEY}-${view}`) || "null");
     return saved && saved.key === key && Array.isArray(saved.messages) ? saved.messages : [];
   } catch {
     return [];
   }
 }
 
-function writeChat(key, messages) {
+function writeChat(view, key, messages) {
   try {
-    sessionStorage.setItem(CHAT_KEY, JSON.stringify({ key, messages }));
+    sessionStorage.setItem(`${CHAT_KEY}-${view}`, JSON.stringify({ key, messages }));
   } catch { /* storage unavailable or full: the chat still works, it is just not kept */ }
 }
 
@@ -70,21 +73,47 @@ const ImageIcon = () => (
 );
 const FileIcon = () => <svg {...svg}><path d="M10 13V4M6 8l4-4 4 4M4 16h12" /></svg>;
 
-const STARTERS = [
-  "Which filter should I use to enhance this image?",
-  "What kind of noise does this image have?",
-  "Bu görseldeki gürültüyü nasıl temizlerim?",
-];
+// What each view offers before the first question
+const INTRO = {
+  edit: {
+    text: "Ask which tool fits this image. The answer is based on measurements of the image (noise, impulses, blur, contrast, periodic patterns) and suggests only Image Lab tools.",
+    starters: [
+      "Which filter should I use to enhance this image?",
+      "What kind of noise does this image have?",
+      "Bu görseldeki gürültüyü nasıl temizlerim?",
+    ],
+    openLabel: "Open tool",
+  },
+  camera: {
+    text: "Ask about your live picture. The frame at the moment of your question is measured and sent; suggestions are tools that run live, and Try on camera shows them on the live picture at once.",
+    starters: [
+      "Which tool would improve my live picture?",
+      "Is my camera picture noisy or blurred?",
+      "Kenarları en iyi hangi araçla görürüm?",
+    ],
+    openLabel: "Try on camera",
+  },
+  compare: {
+    text: "Ask which card works best. The base image and every card are measured and sent together; Add as a card puts a suggestion into the next free card.",
+    starters: [
+      "Which card works best, and why?",
+      "Compare the noise and sharpness of the cards.",
+      "Bu görsel için başka hangi aracı denemeliyim?",
+    ],
+    openLabel: "Add as a card",
+  },
+};
 
-const ATTACH_LABEL = { result: "Current result", original: "Original image" };
-
-// a small preview of an ImageData, as a data URL
-function thumbnail(img, side = 96) {
-  if (!img) return null;
-  const src = document.createElement("canvas");
-  src.width = img.width;
-  src.height = img.height;
-  src.getContext("2d").putImageData(img, 0, 0);
+// a small preview of an ImageData or a canvas, as a data URL
+export function thumbnail(img, side = 96) {
+  if (!img || !img.width) return null;
+  let src = img;
+  if (!(img instanceof HTMLCanvasElement)) {
+    src = document.createElement("canvas");
+    src.width = img.width;
+    src.height = img.height;
+    src.getContext("2d").putImageData(img, 0, 0);
+  }
   const s = Math.min(1, side / Math.max(img.width, img.height));
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(img.width * s));
@@ -143,8 +172,24 @@ function paramSummary(params) {
     .join(", ");
 }
 
-function Suggestion({ s, tools, onOpenTool }) {
+// onOpenTool may return a message (or fail) when the tool cannot be opened,
+// for example when all Compare cards are in use; it is shown under the button
+function Suggestion({ s, tools, onOpenTool, openLabel }) {
   const label = tools[s.type]?.label || s.type;
+  const [note, setNote] = useState("");
+  const [opening, setOpening] = useState(false);
+  async function open() {
+    setNote("");
+    setOpening(true);
+    try {
+      const result = await onOpenTool(s);
+      if (typeof result === "string") setNote(result);
+    } catch (e) {
+      setNote(e.message || "The tool could not be opened.");
+    } finally {
+      setOpening(false);
+    }
+  }
   return (
     <div className="ai-suggestion">
       <div className="ai-suggestion-head">
@@ -152,14 +197,15 @@ function Suggestion({ s, tools, onOpenTool }) {
         {Object.keys(s.params || {}).length > 0 && <span className="ai-params">{paramSummary(s.params)}</span>}
       </div>
       <p>{s.reason}</p>
-      <button type="button" className="ai-open-tool" onClick={() => onOpenTool(s)} disabled={!tools[s.type]}>
-        Open tool
+      <button type="button" className="ai-open-tool" onClick={open} disabled={!tools[s.type] || opening}>
+        {opening ? "Opening…" : openLabel}
       </button>
+      {note && <p className="ai-open-note" role="alert">{note}</p>}
     </div>
   );
 }
 
-function Message({ m, tools, onOpenTool }) {
+function Message({ m, tools, onOpenTool, openLabel }) {
   if (m.role === "user") {
     return (
       <div className="ai-msg user">
@@ -175,7 +221,7 @@ function Message({ m, tools, onOpenTool }) {
         {m.error ? <p role="alert">{m.error}</p> : <Markdown text={m.text} />}
         {m.suggestions?.length > 0 && (
           <div className="ai-suggestions">
-            {m.suggestions.map((s, i) => <Suggestion key={i} s={s} tools={tools} onOpenTool={onOpenTool} />)}
+            {m.suggestions.map((s, i) => <Suggestion key={i} s={s} tools={tools} onOpenTool={onOpenTool} openLabel={openLabel} />)}
           </div>
         )}
         {!m.error && (
@@ -210,34 +256,53 @@ function Thinking({ since }) {
   );
 }
 
-export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, committed, original, tools, onOpenTool, backend }) {
+// sources: what can go with a question in this view, besides a file from the
+// computer: [{ kind, label, thumb() -> data URL | null, build() -> Promise of
+// { attach, imageId, operations, panels, file, imageLabel, thumb } }], the
+// first one attached by default. build runs when the question is sent, so
+// the camera sends the frame of that moment. thumbKey changes when the
+// previews should be drawn again (a new result, say).
+export default function AssistantPanel({
+  open, onClose, view = "edit", chatKey, sources = [], thumbKey, tools, onOpenTool, backend,
+}) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
-  // what goes with the next question: { kind: "result" | "original" | "file", file?, url? } or null
-  const [attach, setAttach] = useState({ kind: "result" });
+  const firstKind = sources[0]?.kind;
+  // what goes with the next question: { kind } of a source, { kind: "file", file, url }, or null
+  const [attach, setAttach] = useState(firstKind ? { kind: firstKind } : null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pending, setPending] = useState(null); // start time while waiting for an answer
   const listRef = useRef(null);
   const inputRef = useRef(null);
   const fileRef = useRef(null);
   const menuRef = useRef(null);
+  const intro = INTRO[view] || INTRO.edit;
 
-  // previews of the image that would be attached
-  const resultThumb = useMemo(() => (attach?.kind === "result" ? thumbnail(committed) : null), [attach?.kind, committed]);
-  const originalThumb = useMemo(() => (attach?.kind === "original" ? thumbnail(original) : null), [attach?.kind, original]);
-  const attachThumb = attach?.kind === "result" ? resultThumb : attach?.kind === "original" ? originalThumb : attach?.url;
+  const source = attach && attach.kind !== "file" ? sources.find((x) => x.kind === attach.kind) : null;
+  // preview of the image that would be attached
+  const sourceThumb = useMemo(() => (source && open ? source.thumb?.() ?? null : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [attach?.kind, thumbKey, open]);
+  const attachThumb = attach?.kind === "file" ? attach.url : sourceThumb;
+  const attachName = attach?.kind === "file" ? attach.file.name : source?.label;
 
   // a new image starts a new conversation about it; after a reload the
   // saved conversation of the same image comes back
   useEffect(() => {
-    const saved = chatKey ? readChat(chatKey) : [];
+    const saved = chatKey ? readChat(view, chatKey) : [];
     // a question the reload cut off before its answer arrived
     if (saved.length && saved[saved.length - 1].role === "user") {
       saved.push({ role: "assistant", error: "The page reloaded before the answer arrived. Ask again." });
     }
     setMessages(saved);
-    setAttach({ kind: "result" });
+    setAttach(firstKind ? { kind: firstKind } : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatKey]);
+
+  // the attached source went away (Compare with no cards, say): attach the first one
+  useEffect(() => {
+    if (attach && attach.kind !== "file" && !source) setAttach(firstKind ? { kind: firstKind } : null);
+  }, [attach, source, firstKind]);
 
   // keep the conversation; skipped on mount and in the render where chatKey
   // changes, whose messages are not yet the loaded ones (writing them would
@@ -248,8 +313,8 @@ export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, c
       writtenKey.current = chatKey;
       return;
     }
-    if (chatKey) writeChat(chatKey, messages);
-  }, [messages, chatKey]);
+    if (chatKey) writeChat(view, chatKey, messages);
+  }, [messages, chatKey, view]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -299,33 +364,43 @@ export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, c
   async function send(text) {
     const question = (text ?? input).trim();
     if (!question || pending) return;
-    const userMsg = {
-      role: "user", text: question,
-      thumb: attach ? attachThumb : null,
-      attachLabel: attach ? (attach.kind === "file" ? attach.file.name : ATTACH_LABEL[attach.kind]) : null,
-    };
-    const history = [...messages, userMsg];
-    setMessages(history);
     setInput("");
     setPending(Date.now());
+    let asked = false; // the question is in the list
     try {
+      // the image of this moment: the camera frame, the cards, the current result
+      let request = { attach: "none" };
+      let thumb = null;
+      if (attach?.kind === "file") {
+        request = { attach: "file", file: attach.file, imageLabel: attach.file.name };
+        thumb = attach.url;
+      } else if (source) {
+        request = await source.build();
+        thumb = request.thumb ?? attachThumb;
+      }
+      const userMsg = { role: "user", text: question, thumb, attachLabel: attach ? attachName : null };
+      const history = [...messages, userMsg];
+      setMessages(history);
+      asked = true;
       const answer = await askAssistant({
         // earlier suggestions go along, so the model knows what it proposed
         messages: history.filter((m) => !m.error).map((m) => ({
           role: m.role, text: m.text,
           ...(m.suggestions?.length ? { suggestions: m.suggestions.slice(0, 4).map(({ type, params }) => ({ type, params })) } : {}),
         })),
-        attach: attach ? attach.kind : "none",
-        imageId,
-        operations: ops,
-        file: attach?.kind === "file" ? attach.file : null,
+        view,
+        ...request,
       });
       setMessages((prev) => [...prev, {
         role: "assistant", text: answer.reply, suggestions: answer.suggestions,
         mode: answer.mode, model: answer.model, notice: answer.notice,
       }]);
     } catch (e) {
-      setMessages((prev) => [...prev, { role: "assistant", error: e.message || "The assistant did not answer." }]);
+      // preparing the image can fail too (the camera stopped): show the question with the error
+      setMessages((prev) => [
+        ...prev, ...(asked ? [] : [{ role: "user", text: question }]),
+        { role: "assistant", error: e.message || "The assistant did not answer." },
+      ]);
     } finally {
       setPending(null);
     }
@@ -354,15 +429,15 @@ export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, c
             <div className="ai-empty">
               <SparkleIcon size={34} className="gradient" />
               <h3>Where should we start?</h3>
-              <p className="hint">Ask which tool fits this image. The answer is based on measurements of the image (noise, impulses, blur, contrast, periodic patterns) and suggests only Image Lab tools.</p>
+              <p className="hint">{intro.text}</p>
               <div className="ai-starters">
-                {STARTERS.map((s) => (
+                {intro.starters.map((s) => (
                   <button key={s} type="button" onClick={() => send(s)} disabled={offline}>{s}</button>
                 ))}
               </div>
             </div>
           ) : (
-            messages.map((m, i) => <Message key={i} m={m} tools={tools} onOpenTool={onOpenTool} />)
+            messages.map((m, i) => <Message key={i} m={m} tools={tools} onOpenTool={onOpenTool} openLabel={intro.openLabel} />)
           )}
           {pending && <Thinking since={pending} />}
         </div>
@@ -371,7 +446,7 @@ export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, c
           {attach && (
             <div className="ai-attachment">
               {attachThumb ? <img src={attachThumb} alt="" /> : <span className="ai-attachment-icon"><ImageIcon /></span>}
-              <span className="ai-attachment-name">{attach.kind === "file" ? attach.file.name : ATTACH_LABEL[attach.kind]}</span>
+              <span className="ai-attachment-name">{attachName}</span>
               <button type="button" className="ai-attachment-x" onClick={() => setAttach(null)}
                 aria-label="Remove the attached image" title="Remove">×</button>
             </div>
@@ -384,8 +459,9 @@ export default function AssistantPanel({ open, onClose, imageId, chatKey, ops, c
               </button>
               {menuOpen && (
                 <div className="ai-menu" role="menu">
-                  <button type="button" role="menuitem" onClick={() => pick("result")}><ImageIcon /> Current result</button>
-                  <button type="button" role="menuitem" onClick={() => pick("original")}><ImageIcon /> Original image</button>
+                  {sources.map((x) => (
+                    <button key={x.kind} type="button" role="menuitem" onClick={() => pick(x.kind)}><ImageIcon /> {x.label}</button>
+                  ))}
                   <button type="button" role="menuitem" onClick={() => pick("file")}><FileIcon /> From computer…</button>
                 </div>
               )}

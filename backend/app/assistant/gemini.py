@@ -73,9 +73,20 @@ Histograms (G&W 3.3):
 - histogram_matching with target "gaussian" reshapes the histogram into a Gaussian: mean sets the overall brightness of the result (about 110-140 for a normal exposure), std sets its contrast (about 45-60 spreads the levels over most of 0-255, 20-35 is softer). Choose them from the image: for a dark image (low mean) raise the mean towards mid-gray; for a narrow p1-p99 range use a larger std. Give the numbers and say why.
 - histogram_matching with target "image" copies the brightness distribution of a reference image named with "reference" (never an id). "original" brings back the original's distribution after other steps.
 
+{view}
 Tools (type, then parameters):
 {catalog}
 """
+
+# What the user is looking at, per view of the platform (added to the prompt)
+VIEW_PROMPTS = {
+    "edit": """Where the user is: the Edit view. The attached image is the current result (after the steps applied so far), the original, or a file. "Open tool" opens a suggestion in the tools panel; the user previews it and applies it as the next step.
+""",
+    "camera": """Where the user is: the Camera view. The attached image is one frame of the user's live camera at the moment of the question: either the processed picture (after the tools in the chain) or the raw camera picture, as the message says. Webcam frames are small (at most 640 px), often noisy in low light, slightly blurred and compressed; judge them as a live picture, not as a photograph. Suggest only the tools listed below: they are the ones that run live, with windows of at most 7 x 7. Its "Try on camera" button opens a suggestion on the live picture, where the user sees its effect at once and may add it to the chain. Prefer tools that keep a live frame rate; say when a tool is slow (detectors, band filters, Kalman).
+""",
+    "compare": """Where the user is: the Compare view. A base image and up to five numbered cards, each one tool applied to the base image on its own (not on top of each other). When several images are attached they are the base image and the cards, each labelled, with measurements for each in the same order: compare them, say which card does best for the user's goal and why, with the numbers (noise_sigma, blur_score, p1-p99, mean) and what you see, and the trade-off of each (for example less noise but softer edges). Its "Add as a card" button puts a suggestion into the next free card, so the user can compare it with the others.
+""",
+}
 
 
 def _models() -> list[str]:
@@ -94,7 +105,9 @@ def configured() -> bool:
     return bool(os.environ.get("GEMINI_API_KEY", "").strip())
 
 
-def _contents(messages: list[dict], image_jpeg: bytes | None, measurements: dict | None):
+def _contents(messages: list[dict], images: list[tuple[str, bytes]], measurements: dict | None):
+    """The conversation for the model; images ([(label, jpeg)]) and their
+    measurements go with the newest question only."""
     from google.genai import types
 
     contents = []
@@ -110,19 +123,30 @@ def _contents(messages: list[dict], image_jpeg: bytes | None, measurements: dict
         parts = [types.Part.from_text(text=text)]
         # the image and its measurements go with the newest question only
         if i == last:
-            if image_jpeg is not None:
-                parts.insert(0, types.Part.from_bytes(data=image_jpeg, mime_type="image/jpeg"))
+            pictures = []
+            for label, jpeg in images:
+                if label:
+                    pictures.append(types.Part.from_text(text=f"Image: {label}"))
+                pictures.append(types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"))
+            parts = pictures + parts
             if measurements is not None:
-                parts.append(types.Part.from_text(
-                    text="Measurements of the attached image: " + json.dumps(measurements)))
-            elif image_jpeg is None:
+                what = "each attached image, in order" if "panels" in measurements else "the attached image"
+                parts.append(types.Part.from_text(text=f"Measurements of {what}: " + json.dumps(measurements)))
+            elif not images:
                 parts.append(types.Part.from_text(text="(No image attached.)"))
         contents.append(types.Content(role=role, parts=parts))
     return contents
 
 
-def ask(messages: list[dict], image_jpeg: bytes | None, measurements: dict | None) -> dict:
-    """{reply, suggestions: [{type, params, reason}], model}. Raises AssistantUnavailable."""
+def system_prompt(view: str = "edit") -> str:
+    return SYSTEM_PROMPT.replace("{view}", VIEW_PROMPTS[view]).replace("{catalog}", catalog_text(view))
+
+
+def ask(messages: list[dict], images: list[tuple[str, bytes]], measurements: dict | None,
+        view: str = "edit") -> dict:
+    """{reply, suggestions: [{type, params, reason}], model}. Raises AssistantUnavailable.
+
+    images: [(label, jpeg)], the label empty for a single image."""
     from google import genai
     from google.genai import types
 
@@ -131,11 +155,11 @@ def ask(messages: list[dict], image_jpeg: bytes | None, measurements: dict | Non
         raise AssistantUnavailable("No Gemini API key is set on the server.")
     client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=_timeout_ms()))
     config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT.replace("{catalog}", catalog_text()),
+        system_instruction=system_prompt(view),
         response_mime_type="application/json",
         response_schema=_Answer,
     )
-    contents = _contents(messages, image_jpeg, measurements)
+    contents = _contents(messages, images, measurements)
 
     # A busy model (503) is often free again a moment later: when every
     # model in the chain was only busy, the chain is tried once more.

@@ -204,10 +204,17 @@ export async function processFrame(frame, operations, { fast = false } = {}) {
 // the last one the new question. attach: "result" (the image after the
 // applied steps), "original", "file" (with `file`) or "none".
 // Returns { mode: "gemini" | "fallback", model, reply, suggestions, measurements, notice }.
-export async function askAssistant({ messages, attach = "none", imageId = null, operations = [], file = null, signal }) {
+// view: "edit" | "camera" | "compare" (sets the tools it may suggest); imageLabel:
+// what the attached image is; panels (attach "compare"): [{ label, operations }].
+export async function askAssistant({
+  messages, view = "edit", attach = "none", imageId = null, operations = [], file = null,
+  imageLabel = "", panels = [], signal,
+}) {
   if (mode !== "server") throw new Error("The AI assistant needs the backend. Start it and reload the page.");
   const form = new FormData();
-  form.append("payload", JSON.stringify({ messages, attach, image_id: imageId, operations }));
+  form.append("payload", JSON.stringify({
+    messages, view, attach, image_id: imageId, operations, image_label: imageLabel, panels,
+  }));
   if (attach === "file" && file) form.append("file", file, file.name || "image");
   let r;
   try {

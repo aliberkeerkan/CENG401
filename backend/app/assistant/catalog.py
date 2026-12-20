@@ -5,10 +5,17 @@ taken from the Pydantic models in schemas.py, so a new operation shows up in
 the prompt without editing this file. Its suggestions are checked with the
 same schemas before they reach the browser: an unknown tool or an out-of-range
 value is dropped, never shown.
+
+Ask AI is in three views, and each offers its own tools:
+  edit     every tool except crop and resize
+  compare  the same, applied to the base image in a numbered card
+  camera   only the tools of the Camera tab (frontend/src/Camera.jsx,
+           CAMERA_GROUPS), with windows of at most 7 x 7
 """
 
 import json
 import typing
+from functools import lru_cache
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -36,6 +43,32 @@ REFERENCES = {
     "corner-cube": "Rubik's cube, strong colours",
 }
 
+VIEWS = ("edit", "camera", "compare")
+
+# The tools of the Camera tab (CAMERA_GROUPS in frontend/src/Camera.jsx) and
+# its window limit (WINDOW_LIMIT there): larger windows drop below a live rate.
+CAMERA_TOOLS = frozenset({
+    "grayscale", "color_space", "brightness", "contrast", "histogram_equalization", "histogram_matching",
+    "gaussian_blur", "sharpen",
+    "salt_pepper_noise", "quantization_noise", "uniform_noise", "rayleigh_noise",
+    "exponential_noise", "gamma_noise", "poisson_noise",
+    "arithmetic_mean", "geometric_mean", "harmonic_mean", "median", "minimum", "maximum", "midpoint",
+    "band_reject", "band_pass", "wiener", "kalman",
+    "denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
+    "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
+    "line_detection", "edge_detection", "corner_detection", "keypoint_detection",
+})
+CAMERA_WINDOW_LIMIT = 7
+
+
+def references(view: str) -> dict:
+    """The reference names of histogram matching in a view. "original" is the
+    image being edited: in the Camera there is none, and in Compare the
+    cards already start from the base image, so matching it to itself would
+    change nothing."""
+    return REFERENCES if view == "edit" else {k: v for k, v in REFERENCES.items() if k != "original"}
+
+
 _OPERATION_ADAPTER = TypeAdapter(Operation)
 
 
@@ -53,6 +86,13 @@ def _operation_models() -> dict[str, type]:
 
 
 PARAM_MODELS = {k: v for k, v in _operation_models().items() if k not in EXCLUDED}
+
+
+def tools(view: str = "edit") -> dict:
+    """operation type -> params model, of the tools Ask AI may suggest in a view."""
+    if view == "camera":
+        return {k: v for k, v in PARAM_MODELS.items() if k in CAMERA_TOOLS}
+    return PARAM_MODELS
 
 
 def _describe_field(name: str, schema: dict, required: bool) -> str:
@@ -76,10 +116,12 @@ def _describe_field(name: str, schema: dict, required: bool) -> str:
     return text
 
 
-def catalog_text() -> str:
-    """One block per tool, for the system prompt."""
+@lru_cache(maxsize=len(VIEWS))
+def catalog_text(view: str = "edit") -> str:
+    """One block per tool of the view, for the system prompt."""
+    refs = references(view)
     blocks = []
-    for op_type, model in PARAM_MODELS.items():
+    for op_type, model in tools(view).items():
         schema = model.model_json_schema()
         props = schema.get("properties", {})
         required = set(schema.get("required", []))
@@ -89,9 +131,9 @@ def catalog_text() -> str:
             if name == "seed":
                 continue  # the platform picks the noise pattern
             if name == "reference_id":  # named instead, see REFERENCES
-                names = " | ".join(json.dumps(k) for k in REFERENCES)
+                names = " | ".join(json.dumps(k) for k in refs)
                 lines.append(f"    reference: {names} (required when target is \"image\"; "
-                             + "; ".join(f"{k} = {v}" for k, v in REFERENCES.items()) + ")")
+                             + "; ".join(f"{k} = {v}" for k, v in refs.items()) + ")")
                 continue
             if "anyOf" in prop:  # Optional fields
                 prop = {**next((p for p in prop["anyOf"] if p.get("type") != "null"), {}),
@@ -99,6 +141,8 @@ def catalog_text() -> str:
             if "$ref" in prop:
                 ref = prop["$ref"].split("/")[-1]
                 prop = {**schema.get("$defs", {}).get(ref, {}), **{k: v for k, v in prop.items() if k != "$ref"}}
+            if view == "camera" and name == "size":
+                prop = {**prop, "maximum": min(prop.get("maximum", CAMERA_WINDOW_LIMIT), CAMERA_WINDOW_LIMIT)}
             lines.append("    " + _describe_field(name, prop, name in required))
         if op_type in CHANNEL_OPS:
             lines.append('    apply_to: "rgb" | "y" | "v", default "rgb" (rgb: each colour channel on its own, '
@@ -110,15 +154,17 @@ def catalog_text() -> str:
     return "\n".join(blocks)
 
 
-def validate_suggestion(op_type: str, params: dict) -> dict | None:
-    """The operation as {type, params} if it is valid, otherwise None.
+def validate_suggestion(op_type: str, params: dict, view: str = "edit") -> dict | None:
+    """The operation as {type, params} if it is valid in the view, otherwise None.
 
     Histogram matching to an image comes back with "reference" (a name from
     REFERENCES) instead of reference_id; the browser resolves it. apply_to
     is written among the params, where the browser keeps it, and only when
     it is not "rgb".
     """
-    if op_type not in PARAM_MODELS or not isinstance(params, dict):
+    if op_type not in tools(view) or not isinstance(params, dict):
+        return None
+    if view == "camera" and isinstance(params.get("size"), (int, float)) and params["size"] > CAMERA_WINDOW_LIMIT:
         return None
     apply_to = params.get("apply_to", "rgb")
     apply_to = apply_to.strip().lower() if isinstance(apply_to, str) else apply_to
@@ -128,7 +174,7 @@ def validate_suggestion(op_type: str, params: dict) -> dict | None:
         reference = params.get("reference")
         params = {k: v for k, v in params.items() if k not in ("reference", "reference_id")}
         if params.get("target") == "image":
-            if not isinstance(reference, str) or reference.strip().lower() not in REFERENCES:
+            if not isinstance(reference, str) or reference.strip().lower() not in references(view):
                 return None
             reference = reference.strip().lower()
             params["reference_id"] = "named"  # stands in for the id while checking the rest
