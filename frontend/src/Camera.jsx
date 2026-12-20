@@ -1,6 +1,7 @@
 // Camera view: the live picture of a chosen camera, processed on the backend
 // frame by frame and shown in one window with the frame rate in its top-left
-// corner. Only tools that keep up with a live picture are offered.
+// corner. Only tools that keep up with a live picture are offered. With no
+// tool in the chain the camera picture is drawn directly, without the backend.
 import React, { useEffect, useRef, useState } from "react";
 import { processFrame } from "./api.js";
 
@@ -10,6 +11,11 @@ const MAX_SIDE = 640;
 const JPEG_QUALITY = 0.8;
 // Window filters stop at 7 x 7 here; larger windows drop below a live rate.
 const WINDOW_LIMIT = 7;
+// Frames on their way to the backend at once. With one, the browser waits
+// while the backend computes and the backend waits while the browser encodes
+// and draws; with two, these overlap. A result older than the picture on
+// screen is dropped, so the order never goes backwards.
+const IN_FLIGHT = 2;
 
 // The tools the camera offers, by category.
 export const CAMERA_GROUPS = [
@@ -89,6 +95,20 @@ function drawVideoFrame(video, canvas, maxSide) {
   return true;
 }
 
+// Waits for a camera picture that no lane has taken yet and returns its
+// time. requestVideoFrameCallback fires once per new picture; where it is
+// missing, the video's current time tells pictures apart. A timeout keeps
+// the loop alive if the video stalls.
+function nextVideoFrame(video) {
+  return new Promise((resolve) => {
+    const done = () => resolve(video ? video.currentTime : 0);
+    const timer = setTimeout(done, 100);
+    const settle = (_, meta) => { clearTimeout(timer); resolve(meta ? meta.mediaTime : video.currentTime); };
+    if (video?.requestVideoFrameCallback) video.requestVideoFrameCallback(settle);
+    else requestAnimationFrame(() => { clearTimeout(timer); done(); });
+  });
+}
+
 const canvasToJpeg = (canvas) => new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY));
 
 // Random noise draws a new pattern on every frame, like a real sensor.
@@ -106,6 +126,8 @@ export default function CameraPanel({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const [fps, setFps] = useState(null);
+  // what the window shows: the camera picture as it is, or processed frames
+  const [direct, setDirect] = useState(true);
   const [frameSize, setFrameSize] = useState(null);
   // the applied chain, plus the tool being adjusted on top of it
   const [chain, setChain] = useState([]);
@@ -201,39 +223,85 @@ export default function CameraPanel({
     }
   }
 
-  // The loop: grab a frame, send it with the chain, draw the result, then
-  // grab the next one. Frames are never queued, so the picture stays current
+  // The loop. With no tool in the chain, each new camera picture is drawn
+  // straight into the window. Otherwise IN_FLIGHT lanes each grab a new
+  // picture, send it with the chain and draw the result if nothing newer is
+  // on screen yet. Frames are never queued, so the picture stays current
   // even when a filter is slow; the frame rate drops instead.
   useEffect(() => {
     if (!running) return undefined;
     let alive = true;
-    (async () => {
-      const grab = grabRef.current || (grabRef.current = document.createElement("canvas"));
-      const shown = [];  // display times of the last second, for the frame rate
-      let lastFpsUpdate = 0;
-      let failing = false;
+    let grabbed = 0;  // number of the last picture taken from the camera
+    let onScreen = 0; // number of the picture in the window
+    let taken = -1;   // time of the last camera picture a lane took
+    const shown = []; // display times of the last second, for the frame rate
+    let lastFpsUpdate = 0;
+    let failing = false;
+    let wasDirect = null;
+
+    // a camera picture that no lane has taken yet
+    async function freshPicture() {
+      for (;;) {
+        const t = await nextVideoFrame(videoRef.current);
+        if (!alive) return false;
+        if (t !== taken) { taken = t; return true; }
+      }
+    }
+
+    function counted(isDirect) {
+      const view = viewRef.current;
+      const now = performance.now();
+      shown.push(now);
+      while (shown.length && now - shown[0] > 1000) shown.shift();
+      if (isDirect !== wasDirect) {
+        // the rate of one kind of frames only
+        wasDirect = isDirect;
+        shown.splice(0, shown.length - 1);
+        setDirect(isDirect);
+      }
+      if (now - lastFpsUpdate > 250) {
+        lastFpsUpdate = now;
+        setFps(shown.length > 1 ? (shown.length - 1) * 1000 / (now - shown[0]) : null);
+        if (view) {
+          setFrameSize((f) => (f && f.width === view.width && f.height === view.height ? f : { width: view.width, height: view.height }));
+        }
+      }
+    }
+
+    async function lane(index) {
+      const grab = document.createElement("canvas");
       while (alive) {
         if (document.hidden) { await sleep(300); continue; }
+        const s = live.current;
+        const ops = frameOps(s.chain, s.tool, s.params, s.neutral, makeOp);
+        if (!ops.length) {
+          // nothing to compute: one lane copies the camera picture to the window
+          if (index > 0) { await sleep(50); continue; }
+          if (!(await freshPicture())) break;
+          if (!frameOps(live.current.chain, live.current.tool, live.current.params, live.current.neutral, makeOp).length
+            && viewRef.current && drawVideoFrame(videoRef.current, viewRef.current, MAX_SIDE)) {
+            onScreen = ++grabbed;
+            counted(true);
+            if (failing) { failing = false; setError(""); }
+          }
+          continue;
+        }
         try {
+          if (!(await freshPicture())) break;
           if (!drawVideoFrame(videoRef.current, grab, MAX_SIDE)) { await sleep(30); continue; }
-          const s = live.current;
-          const ops = frameOps(s.chain, s.tool, s.params, s.neutral, makeOp);
+          const n = ++grabbed;
           const out = await processFrame(await canvasToJpeg(grab), freshSeeds(ops), { fast: true });
-          if (!alive) break;
+          // stopped, or a newer picture is already shown: drop this one
+          if (!alive || n < onScreen) { out.close(); continue; }
+          onScreen = n;
           const view = viewRef.current;
           if (view) {
             if (view.width !== out.width) view.width = out.width;
             if (view.height !== out.height) view.height = out.height;
-            view.getContext("2d").putImageData(out, 0, 0);
+            view.getContext("2d").drawImage(out, 0, 0);
           }
-          const now = performance.now();
-          shown.push(now);
-          while (shown.length && now - shown[0] > 1000) shown.shift();
-          if (now - lastFpsUpdate > 250) {
-            lastFpsUpdate = now;
-            setFps(shown.length > 1 ? (shown.length - 1) * 1000 / (now - shown[0]) : null);
-            setFrameSize((f) => (f && f.width === out.width && f.height === out.height ? f : { width: out.width, height: out.height }));
-          }
+          out.close();
+          counted(false);
           if (failing) { failing = false; setError(""); }
         } catch (e) {
           if (!alive) break;
@@ -242,7 +310,9 @@ export default function CameraPanel({
           await sleep(800);  // do not hammer the backend with a request that keeps failing
         }
       }
-    })();
+    }
+
+    for (let i = 0; i < IN_FLIGHT; i++) lane(i);
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running]);
@@ -388,12 +458,15 @@ export default function CameraPanel({
             {/* the wrapper hugs the picture, so the frame rate sits on its corner */}
             <div className="camera-picture" hidden={!running}>
               <canvas ref={viewRef} aria-label="Processed camera picture" />
-              <span className="fps" aria-live="off">{fps === null ? "– FPS" : `${fps.toFixed(1)} FPS`}</span>
+              <span className="fps" aria-live="off"
+                title={direct ? "No tool in the chain: the camera picture, not sent to the backend" : "Processed frames shown per second"}>
+                {fps === null ? "– FPS" : `${fps.toFixed(1)} FPS`}{direct && <span className="fps-note"> · camera</span>}
+              </span>
             </div>
             {!running && (
               <div className="camera-empty">
                 <p>Choose a camera and press Start camera.</p>
-                <p className="hint">Frames are processed at up to {MAX_SIDE} px on the backend; the frame rate is the number of processed frames shown per second.</p>
+                <p className="hint">Frames are processed at up to {MAX_SIDE} px on the backend; the frame rate is the number of processed frames shown per second. With no tool chosen, the camera picture is shown as it is, without the backend.</p>
               </div>
             )}
           </div>

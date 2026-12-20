@@ -285,6 +285,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .camera-view .fps { position: absolute; top: 0.6rem; left: 0.6rem; padding: 0.2rem 0.55rem; border-radius: 6px;
   background: rgba(0, 0, 0, 0.62); color: #7dffa0; font: 600 0.95rem/1.2 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums; pointer-events: none; }
+.camera-view .fps .fps-note { opacity: 0.7; font-weight: 400; }
 .camera-empty { text-align: center; color: #c9d3db; padding: 2rem; max-width: 46ch; }
 .camera-empty .hint { color: #8a97a3; }
 

@@ -178,6 +178,9 @@ async function serverProcess(imageId, operations) {
  * Process one camera frame on the backend (live camera). `frame` is a JPEG
  * blob. Nothing is stored and, unlike the other calls, nothing is added to
  * the request log: this runs many times a second.
+ * Returns an ImageBitmap, which the camera draws as it is: turning it into
+ * ImageData first would cost a copy of every pixel per frame. The caller
+ * closes it.
  */
 export async function processFrame(frame, operations, { fast = false } = {}) {
   const form = new FormData();
@@ -192,7 +195,7 @@ export async function processFrame(frame, operations, { fast = false } = {}) {
     throw unreachable();
   }
   if (!r.ok) throw new Error(await errorMessage(r));
-  return blobToImageData(await r.blob());
+  return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
 }
 
 // ---------- AI assistant ----------
