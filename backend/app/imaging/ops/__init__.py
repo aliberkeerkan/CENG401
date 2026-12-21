@@ -64,6 +64,7 @@ OPERATIONS: dict[str, OpSpec] = {
     "line_detection": OpSpec(detection.line_detection),
     "edge_detection": OpSpec(detection.edge_detection),
     "corner_detection": OpSpec(detection.corner_detection),
+    "lane_detection": OpSpec(detection.lane_detection),
     "keypoint_detection": OpSpec(features.keypoint_detection),
     "color_space": OpSpec(color.color_space),
     "histogram_equalization": OpSpec(histogram.histogram_equalization),

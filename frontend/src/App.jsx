@@ -249,6 +249,31 @@ const TOOLS = {
     ],
     describe: "Classic line detectors, no machine learning. The method works on the gray levels; the lines are drawn in red over the dimmed colour image, or over what the detector sees.",
   },
+  lane_detection: {
+    label: "Lane detection", heavy: true, backendOnly: true,
+    // `when`: the slider belongs to a colour that is switched on
+    sliders: [
+      { key: "yellow_h_min", min: 0, max: 360, step: 1, name: "$H_{\\min}$ (yellow hue, °)", when: "yellow" },
+      { key: "yellow_h_max", min: 0, max: 360, step: 1, name: "$H_{\\max}$ (yellow hue, °)", when: "yellow" },
+      { key: "yellow_s_min", min: 0, max: 1, step: 0.01, name: "$S_{\\min}$ (yellow)", when: "yellow" },
+      { key: "yellow_v_min", min: 0, max: 255, step: 1, name: "$V_{\\min}$ (yellow)", when: "yellow" },
+      { key: "white_s_max", min: 0, max: 1, step: 0.01, name: "$S_{\\max}$ (white)", when: "white" },
+      { key: "white_v_min", min: 0, max: 255, step: 1, name: "$V_{\\min}$ (white)", when: "white" },
+      { key: "sigma", min: 0, max: 4, step: 0.1, name: "σ (Gaussian before Canny)" },
+      { key: "canny_low", min: 0, max: 495, step: 5, name: "$T_{L}$ (Canny low)" },
+      { key: "canny_high", min: 5, max: 500, step: 5, name: "$T_{H}$ (Canny high)" },
+      { key: "roi_top", min: 0, max: 0.9, step: 0.01, name: "ROI top (× H from the top)" },
+      { key: "roi_top_width", min: 0.02, max: 1, step: 0.01, name: "ROI top width (× W)" },
+      { key: "roi_bottom_width", min: 0.1, max: 1, step: 0.01, name: "ROI bottom width (× W)" },
+      { key: "roi_center", min: 0, max: 1, step: 0.01, name: "ROI centre (× W)" },
+      { key: "votes", min: 5, max: 300, step: 5, name: "Votes needed (PHT)" },
+      { key: "min_length", min: 5, max: 300, step: 5, name: "Min length (px)" },
+      { key: "max_gap", min: 0, max: 200, step: 1, name: "Max gap (px)" },
+      { key: "min_slope", min: 0, max: 5, step: 0.05, name: "$|m|_{\\min}$ (flatter is dropped)" },
+      { key: "max_slope", min: 0.5, max: 10, step: 0.1, name: "$|m|_{\\max}$ (steeper is dropped)" },
+    ],
+    describe: "Road lane detection in five steps (Bayındır 2025, §2.6.1): HSV yellow/white threshold, Gaussian + Canny, a trapezoid region of interest, the probabilistic Hough transform, then a slope filter and a least-squares line for the left and the right lane. Use Show to look at each step.",
+  },
   histogram_equalization: {
     label: "Histogram equalization", heavy: true, backendOnly: true,
     sliders: [],
@@ -342,7 +367,7 @@ const CATEGORIES = [
   },
   {
     id: "advanced", label: "Advanced tools",
-    tools: ["line_detection", "edge_detection", "corner_detection", "keypoint_detection"],
+    tools: ["line_detection", "lane_detection", "edge_detection", "corner_detection", "keypoint_detection"],
   },
 ];
 
@@ -446,6 +471,15 @@ const LINE_MASKS_TEX = {
   vertical: "-1&2&-1\\\\ -1&2&-1\\\\ -1&2&-1",
   plus45: "-1&-1&2\\\\ -1&2&-1\\\\ 2&-1&-1",
   minus45: "2&-1&-1\\\\ -1&2&-1\\\\ -1&-1&2",
+};
+
+// Lane detection: the five steps of Bayındır (2025), Sec. 2.6.1, as Show options
+const LANE_VIEWS = {
+  image: { label: "5 · Lanes on the image", hint: "Slope filter and regression: segments with m < 0 form the left lane, m > 0 the right lane, flat and vertical ones are dropped, and one line x = ay + b per lane is fitted to the rest." },
+  threshold: { label: "1 · Yellow / white threshold", hint: "HSV mask: yellow (hue range, enough saturation and value) or white (little saturation, bright). Only these pixels keep their gray level." },
+  edges: { label: "2 · Gaussian + Canny edges", hint: "The thresholded gray image is smoothed with a Gaussian and its edges are found with Canny." },
+  roi: { label: "3 · Edges inside the ROI", hint: "Lane lines lie in the lower part of the picture: only edges inside the green trapezoid are kept." },
+  hough: { label: "4 · Hough segments", hint: "OpenCV's probabilistic Hough transform on those edges; the segments are drawn in red, before any slope filtering." },
 };
 
 const EDGE_METHODS = {
@@ -675,7 +709,7 @@ async function referenceParams(name, source) {
 
 // these recompute only when Apply is pressed, never on a slider change.
 // Applying the same one again replaces the last step instead of stacking.
-const APPLY_ONLY = new Set(["line_detection", "edge_detection", "corner_detection", "keypoint_detection"]);
+const APPLY_ONLY = new Set(["line_detection", "lane_detection", "edge_detection", "corner_detection", "keypoint_detection"]);
 
 function defaultParams(tool, img) {
   const w = img ? img.width : 1, h = img ? img.height : 1;
@@ -744,6 +778,14 @@ function defaultParams(tool, img) {
     };
     case "edge_detection": return {
       method: "canny", show: "edges", sigma: 1.4, canny_low: 50, canny_high: 150, threshold: 80,
+    };
+    case "lane_detection": return {
+      show: "image", yellow: true, white: true,
+      yellow_h_min: 30, yellow_h_max: 70, yellow_s_min: 0.35, yellow_v_min: 100,
+      white_s_max: 0.2, white_v_min: 200,
+      sigma: 1.4, canny_low: 50, canny_high: 150,
+      roi_top: 0.6, roi_top_width: 0.2, roi_bottom_width: 1, roi_center: 0.5,
+      votes: 30, min_length: 30, max_gap: 20, min_slope: 0.4, max_slope: 3,
     };
     default: return {};
   }
@@ -976,6 +1018,16 @@ function formulaTex(tool, params, img) {
         default:
           return null;
       }
+    }
+    case "lane_detection": {
+      const colours = [];
+      if (params.yellow) {
+        colours.push(`\\text{yellow: }&${params.yellow_h_min}^{\\circ}\\le H\\le ${params.yellow_h_max}^{\\circ},\\;S\\ge ${fmt(params.yellow_s_min, 2)},\\;V\\ge ${params.yellow_v_min}`);
+      }
+      if (params.white) {
+        colours.push(`\\text{white: }&S\\le ${fmt(params.white_s_max, 2)},\\;V\\ge ${params.white_v_min}`);
+      }
+      return `\\begin{aligned} ${colours.join("\\\\ ")}\\\\ \\text{edges}&=\\mathrm{Canny}\\bigl(G_{${fmt(params.sigma, 1)}}*f_{\\text{mask}},\\;T_{L}=${params.canny_low},\\;T_{H}=${params.canny_high}\\bigr)\\\\ \\text{ROI}&:\\ \\text{trapezoid, top at }${fmt(params.roi_top, 2)}H\\\\ m&=\\frac{y_2-y_1}{x_2-x_1},\\;${fmt(params.min_slope, 2)}\\le|m|\\le ${fmt(params.max_slope, 1)},\\;\\text{left }m<0,\\text{ right }m>0\\\\ x&=a\\,y+b\\ \\text{(least squares per lane)} \\end{aligned}`;
     }
     case "histogram_equalization":
       return "s_k=T(r_k)=(L-1)\\sum_{j=0}^{k}p_r(r_j)=\\frac{255}{MN}\\sum_{j=0}^{k}n_j";
@@ -1276,6 +1328,7 @@ function baseLabel(op) {
     case "corner_detection": return `Corner detection (Harris)${p.show === "response" ? ", response map" : ""}`;
     case "keypoint_detection": return `Keypoints (${KEYPOINT_METHODS[p.method]?.short || p.method})${p.upright && !["orb", "sift"].includes(p.method) ? ", upright" : ""}${p.show === "response" ? ", det H map" : ""}`;
     case "line_detection": return `Line detection (${LINE_METHODS[p.method]?.short || p.method})${p.show === "hough" ? ", Hough space" : ""}`;
+    case "lane_detection": return `Lane detection${p.show && p.show !== "image" ? `, step ${LANE_VIEWS[p.show]?.label.split(" ")[0] || ""} view` : ""}`;
     case "edge_detection": {
       const name = EDGE_METHODS[p.method]?.short || "Canny";
       return p.method && p.method !== "canny"
@@ -1466,7 +1519,13 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
       const other = key === "p_pepper" ? "p_salt" : "p_pepper";
       p[key] = Math.min(value, 1 - params[other]);
     }
-    if (tool === "line_detection" || tool === "edge_detection") {
+    if (tool === "lane_detection") {
+      if (key === "yellow_h_min") p.yellow_h_min = Math.min(value, params.yellow_h_max);
+      if (key === "yellow_h_max") p.yellow_h_max = Math.max(value, params.yellow_h_min);
+      if (key === "min_slope") p.min_slope = Math.min(value, params.max_slope - 0.1);
+      if (key === "max_slope") p.max_slope = Math.max(value, params.min_slope + 0.1);
+    }
+    if (tool === "line_detection" || tool === "edge_detection" || tool === "lane_detection") {
       if (key === "canny_low") p.canny_low = Math.min(value, params.canny_high - 5);
       if (key === "canny_high") p.canny_high = Math.max(value, params.canny_low + 5);
     }
@@ -1549,6 +1608,27 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
               </select>
             </label>
           )}
+        </>
+      )}
+      {tool === "lane_detection" && (
+        <>
+          <label className="select inline">
+            <span>Show</span>
+            <select value={params.show} onChange={(e) => setParams({ ...params, show: e.target.value })}>
+              {Object.entries(LANE_VIEWS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+          </label>
+          <p className="hint">{LANE_VIEWS[params.show]?.hint}</p>
+          <label className="check">
+            <input type="checkbox" checked={params.yellow}
+              onChange={(e) => setParams({ ...params, yellow: e.target.checked, white: e.target.checked ? params.white : true })} />
+            Yellow lane lines
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={params.white}
+              onChange={(e) => setParams({ ...params, white: e.target.checked, yellow: e.target.checked ? params.yellow : true })} />
+            White lane lines
+          </label>
         </>
       )}
       {tool === "keypoint_detection" && (
@@ -1709,6 +1789,7 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
         if (s.key === "n" && params.kind !== "butterworth") return null;
         if (tool === "histogram_matching" && params.target === "image") return null;
         if (s.methods && !s.methods.includes(params.method)) return null;
+        if (s.when && !params[s.when]) return null;
         // with zero_mean on, the mean a + √(πb/4) is subtracted, so a has
         // no effect at all — disable the slider and say why
         const disabled = tool === "rayleigh_noise" && s.key === "a" && params.zero_mean;
@@ -2130,7 +2211,7 @@ export default function App() {
     // corner): their red lines, edges and green circles would otherwise be
     // detected as lines.
     let base = ops;
-    if (tool === "line_detection") {
+    if (tool === "line_detection" || tool === "lane_detection") {
       while (base.length && APPLY_ONLY.has(base[base.length - 1].type)) base = base.slice(0, -1);
     } else if (APPLY_ONLY.has(tool) && last?.type === tool) {
       base = ops.slice(0, -1);

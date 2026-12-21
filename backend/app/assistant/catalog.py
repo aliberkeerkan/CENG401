@@ -56,7 +56,7 @@ CAMERA_TOOLS = frozenset({
     "band_reject", "band_pass", "wiener", "kalman",
     "denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
     "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
-    "line_detection", "edge_detection", "corner_detection", "keypoint_detection",
+    "line_detection", "edge_detection", "corner_detection", "keypoint_detection", "lane_detection",
 })
 CAMERA_WINDOW_LIMIT = 7
 
