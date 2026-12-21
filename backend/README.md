@@ -45,9 +45,14 @@ pytest
 | POST | `/upload` | multipart `file` (JPEG, PNG, TIFF; max 20 MB) | `{ image_id, width, height, scaled, source_format }` |
 | GET | `/images/{image_id}/original` | – | `image/png` |
 | POST | `/process` | `{ image_id, operations: [{ type, params }] }` | `image/png` |
+| POST | `/sift/scale-space` | `{ image_id, operations, sigma: 0.5–5, layers: 1–8 }` | Educational first-octave Gaussian/DoG contact sheet as `image/png` |
 | POST | `/process-frame` | multipart `file` (one camera frame, JPEG or PNG; max 8 MB) + `operations` (the same list as `/process`, as a JSON string) + optional `fast` (true: window filters use their OpenCV versions in `ops/fast.py`, same formulas, equal up to rounding) | `image/jpeg` |
 | POST | `/export` | `{ image_id, operations, format: png \| jpeg \| tiff, quality }` | file download |
 | POST | `/assistant/chat` | multipart `payload` (JSON: `{ messages: [{ role: user \| assistant, text }], attach: result \| original \| file \| none, image_id, operations }`) + optional `file` (when `attach` is `file`) | `{ mode: gemini \| fallback, model, reply, suggestions: [{ type, params, reason }], measurements, notice }` |
+
+`/sift/scale-space` is a separate educational preview based on IPOL-SIFT
+Sections 2 and 3.1. It is not OpenCV SIFT's internal pyramid, is not registered
+in `OPERATIONS`, and does not change `keypoint_detection` or its result.
 
 | Group | Operation types and parameters |
 |-------|--------------------------------|
@@ -126,6 +131,7 @@ app/
       noise.py       salt-and-pepper (18), Poisson (19), gamma/speckle (20)-(21), quantization (22), Rayleigh (24), uniform (25), exponential (26)
       detection.py   line detection: G&W masks, SHT, PHT, LSD, EDLines, Hessian (Steger); edge detection (Sobel, Prewitt, Roberts, LoG, Canny); Harris corner detection
       features.py    keypoint detection: KAZE, AKAZE, ORB and SIFT (OpenCV), SURF Fast-Hessian + orientation (own, integral image)
+      sift_preview.py separate educational first-octave Gaussian/DoG contact sheet (IPOL-SIFT)
       fast.py        float32 / OpenCV versions of the window and FFT filters for the live camera
       gpu.py         the camera's FFT filters through PyTorch on a GPU (optional)
   assistant/         Ask AI: POST /assistant/chat

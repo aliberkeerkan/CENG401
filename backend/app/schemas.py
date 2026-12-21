@@ -619,6 +619,13 @@ class ProcessRequest(BaseModel):
     operations: list[Operation] = Field(default_factory=list, max_length=50)
 
 
+class SiftScaleSpaceRequest(ProcessRequest):
+    """Optional educational Gaussian/DoG preview; separate from /process."""
+
+    sigma: float = Field(default=1.6, ge=0.5, le=5)
+    layers: int = Field(default=3, ge=1, le=8)
+
+
 class FrameOperations(BaseModel):
     """The operation list of /process-frame, sent as a JSON string next to the frame."""
 

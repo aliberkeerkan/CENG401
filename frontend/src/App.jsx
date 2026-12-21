@@ -11,6 +11,8 @@ import { applyOp, sampleImage, gaussianKernel, rgbRange } from "./imageOps.js";
 import ComparePanel from "./Compare.jsx";
 import CameraPanel from "./Camera.jsx";
 import AssistantPanel, { SparkleIcon, thumbnail } from "./Assistant.jsx";
+import SiftScaleSpacePanel from "./SiftScaleSpacePanel.jsx";
+import { createRecipe, parseRecipe, MAX_RECIPE_BYTES } from "./recipe.js";
 
 // Tool definitions. `heavy` tools get a short delay before the preview is
 // computed so dragging a slider stays smooth. `backendOnly` tools are not
@@ -1798,6 +1800,7 @@ export default function App() {
   const [compareFeature, setCompareFeature] = useState(null);
   const onCompareFeature = useCallback((feature) => setCompareFeature(feature), []);
   const fileRef = useRef(null);
+  const recipeRef = useRef(null);
   const timer = useRef(0);
   const toolsRef = useRef(null);
   const previewReq = useRef(0);
@@ -2170,7 +2173,52 @@ export default function App() {
     }
   }
 
+  function exportRecipe() {
+    try {
+      const recipe = createRecipe(ops, {
+        name: fileName, width: original?.width, height: original?.height,
+      });
+      const blob = new Blob([JSON.stringify(recipe, null, 2)], { type: "application/json" });
+      const name = `${fileName}_recipe.json`;
+      saveBlob(blob, name);
+      setNotice(`Recipe downloaded: ${name}. It contains steps and settings, not the image.`);
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function importRecipe(file) {
+    if (!file) return;
+    if (file.size > MAX_RECIPE_BYTES) {
+      setError("The recipe is larger than 256 KB.");
+      return;
+    }
+    try {
+      const recipe = parseRecipe(await file.text());
+      if (ops.length && !window.confirm(
+        `Replace the current ${ops.length} step${ops.length === 1 ? "" : "s"} with the ${recipe.operations.length} step${recipe.operations.length === 1 ? "" : "s"} from this recipe?`,
+      )) return;
+      // commit is atomic: the current history stays in place if /process
+      // rejects any imported operation or parameter.
+      if (await commit(recipe.operations)) {
+        setRedo([]);
+        closeTool();
+        const source = recipe.source || {};
+        const different = source.width && source.height
+          && (source.width !== original.width || source.height !== original.height);
+        setNotice(
+          `Recipe applied: ${recipe.operations.length} step${recipe.operations.length === 1 ? "" : "s"}.`
+          + (different ? " The recipe's original image dimensions were different; check geometric steps." : ""),
+        );
+      }
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   const t = tool ? TOOLS[tool] : null;
+  const siftBaseOps = useMemo(() => ops.filter((op) => !APPLY_ONLY.has(op.type)), [ops]);
   const cat = CATEGORIES.find((c) => c.id === category);
   const shown = preview || committed;
   const processedNote = computing
@@ -2404,6 +2452,14 @@ export default function App() {
                 <button onClick={redoOp} disabled={!redo.length || busy}>Redo</button>
                 <button onClick={reset} disabled={!ops.length || busy}>Reset</button>
               </div>
+              <div className="row">
+                <button onClick={exportRecipe} disabled={!ops.length || busy}>Export recipe</button>
+                <button onClick={() => recipeRef.current.click()} disabled={backend !== "server" || busy}
+                  title={backend !== "server" ? "Recipe import needs backend validation" : undefined}>
+                  Import recipe…
+                </button>
+              </div>
+              <p className="hint">Recipes reproduce the applied steps and settings on a loaded image; they do not include the image.</p>
 
               <h3 className="gap">Image</h3>
               <div className="row">
@@ -2433,6 +2489,16 @@ export default function App() {
                   footer={exportFooter}
                 />
               </div>
+              {tool === "keypoint_detection" && params.method === "sift" && (
+                <SiftScaleSpacePanel
+                  imageId={imageId}
+                  operations={siftBaseOps}
+                  sigma={params.sift_sigma}
+                  layers={params.sift_octave_layers}
+                  backend={backend}
+                  ImageCanvas={ImageCanvas}
+                />
+              )}
               {tool === "crop" && <p className="hint">Drag on the processed image to select the area to keep.</p>}
               {(HIST_TOOLS.has(tool) || (!tool && HIST_TOOLS.has(ops[ops.length - 1]?.type))) && (
                 <div className="pair hist-pair">
@@ -2465,6 +2531,8 @@ export default function App() {
 
       <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/tiff,.tif,.tiff" hidden
         onChange={(e) => { handleFile(e.target.files[0]); e.target.value = ""; }} />
+      <input ref={recipeRef} type="file" accept="application/json,.json" hidden
+        onChange={(e) => { importRecipe(e.target.files[0]); e.target.value = ""; }} />
     </div>
   );
 }

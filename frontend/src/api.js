@@ -339,6 +339,35 @@ export function processImage(imageId, operations) {
   return mode === "server" ? serverProcess(imageId, operations) : mockProcess(imageId, operations);
 }
 
+/** Optional IPOL-inspired Gaussian/DoG teaching sheet; never a pipeline step. */
+export async function siftScaleSpace(imageId, operations, sigma, layers) {
+  if (mode !== "server") throw new Error("The Gaussian/DoG preview needs the FastAPI backend.");
+  const t0 = performance.now();
+  const payload = { image_id: imageId, operations, sigma, layers };
+  let r;
+  try {
+    r = await fetch(`${API_URL}/sift/scale-space`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw unreachable();
+  }
+  if (!r.ok) {
+    const msg = await errorMessage(r);
+    log({ method: "POST", path: "/sift/scale-space", status: r.status, body: JSON.stringify(payload), result: msg, ms: Math.round(performance.now() - t0) });
+    throw new Error(msg);
+  }
+  const image = await blobToImageData(await r.blob());
+  log({
+    method: "POST", path: "/sift/scale-space", status: r.status,
+    body: JSON.stringify(payload), result: `image/png ${image.width}×${image.height}`,
+    ms: Math.round(performance.now() - t0),
+  });
+  return image;
+}
+
 // ---------- export ----------
 
 export const EXPORT_FORMATS = {

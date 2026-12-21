@@ -23,8 +23,9 @@ from pydantic import ValidationError
 from .imaging import accel
 from .imaging import io as imgio
 from .imaging.ops import OPERATIONS, OperationError, run_pipeline
+from .imaging.ops.sift_preview import scale_space_sheet
 from .assistant.api import router as assistant_router
-from .schemas import ExportRequest, FrameOperations, ProcessRequest, UploadResponse
+from .schemas import ExportRequest, FrameOperations, ProcessRequest, SiftScaleSpaceRequest, UploadResponse
 from .storage import store
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -108,6 +109,20 @@ def process(req: ProcessRequest):
     item = _get(req.image_id)
     rgb, alpha = _run(item, req.operations)
     return Response(imgio.encode_png(rgb, alpha), media_type="image/png")
+
+
+@app.post("/sift/scale-space", response_class=Response)
+def sift_scale_space(req: SiftScaleSpaceRequest):
+    """IPOL-inspired, first-octave Gaussian/DoG teaching preview.
+
+    This optional view never modifies the stored image or the SIFT detector.
+    The operation list is the preprocessing underneath the detector; the
+    returned labelled PNG is not part of the user's processing pipeline.
+    """
+    item = _get(req.image_id)
+    rgb, _ = _run(item, req.operations)
+    sheet = scale_space_sheet(rgb, req.sigma, req.layers)
+    return Response(imgio.encode_png(sheet), media_type="image/png")
 
 
 @app.post("/process-frame", response_class=Response)
