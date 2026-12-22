@@ -9,7 +9,7 @@
 //                         one camera frame, nothing stored (live camera)
 //   POST /export   { image_id, operations, format, quality } -> file
 //
-// On start the client checks /health. If the backend is not running, it
+// On start (and when the status pill is clicked) the client checks /health. If the backend is not running, it
 // falls back to simulating the same requests in the browser, so the UI
 // can still be developed without the server.
 
@@ -57,14 +57,23 @@ function log(entry) {
   listeners.forEach((l) => l(e));
 }
 
+// The operation names the running backend reports on /health, or null when
+// there is no backend. A backend that was started before the code was updated
+// lists fewer operations than the UI offers.
+let backendOps = null;
+export const getBackendOperations = () => backendOps;
+
 export async function checkBackend() {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1500);
     const r = await fetch(`${API_URL}/health`, { signal: ctrl.signal });
     clearTimeout(timer);
+    const info = r.ok ? await r.json().catch(() => null) : null;
+    backendOps = Array.isArray(info?.operations) ? info.operations : null;
     setMode(r.ok ? "server" : "mock");
   } catch {
+    backendOps = null;
     setMode("mock");
   }
   return mode;

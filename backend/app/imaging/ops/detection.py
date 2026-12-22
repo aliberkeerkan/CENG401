@@ -33,6 +33,21 @@ Corner detection implements Harris & Stephens (1988): Sobel derivatives,
 a Gaussian-windowed second-moment matrix M, the response
 R = det(M) - k tr(M)^2, relative thresholding and non-maximum suppression.
 
+Lane detection follows the case study of Bayindir (2025, Comput. Appl. Eng.
+Educ. 34:e70121, Sec. 2.6.1) in five steps. Gaussian smoothing, Canny and the
+probabilistic Hough transform are the project's existing ones; the new parts
+are the HSV yellow/white threshold, the trapezoid region of interest, the
+slope filter and the least-squares fit of one line per lane:
+
+  1. HSV threshold  yellow (H, S, V ranges) or white (low S, high V) pixels
+                    keep their gray level, everything else becomes 0
+  2. Gaussian + Canny on that gray image
+  3. ROI mask       a centred trapezoid over the road, edges outside dropped
+  4. PHT            OpenCV HoughLinesP on the masked edges
+  5. slope filter   m = dy/dx (y points down): m < 0 left lane, m > 0 right
+                    lane, |m| outside [min_slope, max_slope] dropped; then
+                    x = a y + b by least squares over the segment end points
+
 Canny comes from OpenCV; the Harris response is computed here with NumPy
 and SciPy. The methods work on the luma of the image; the lines/corners
 are drawn over the colour image (dimmed) or over what the detector sees
@@ -53,6 +68,7 @@ from scipy.ndimage import gaussian_laplace as _gaussian_laplace
 from scipy.ndimage import maximum_filter as _max_filter
 
 from .basic import L, luma
+from .color import rgb_to_hsv
 from .fast import gaussian_blur as fast_gaussian_blur
 from .geometry import OperationError
 
@@ -503,4 +519,125 @@ def corner_detection(rgb: np.ndarray, show: str = "image", sigma: float = 1.0,
     radius = max(3, 2 * thick)
     for y, x in zip(*np.nonzero(points)):
         cv2.circle(canvas, (int(x), int(y)), radius, CORNER_COLOR, thick, cv2.LINE_AA)
+    return canvas.astype(np.float64)
+
+
+# ---------- lane detection (Bayindir 2025, Sec. 2.6.1) ----------
+
+LANE_COLOR = (255, 40, 40)
+ROI_COLOR = (60, 230, 90)
+
+
+def lane_color_mask(rgb: np.ndarray, yellow: bool = True, white: bool = True,
+                    yellow_h_min: float = 30, yellow_h_max: float = 70,
+                    yellow_s_min: float = 0.35, yellow_v_min: float = 100,
+                    white_s_max: float = 0.2, white_v_min: float = 200) -> np.ndarray:
+    """Step 1: boolean mask of yellow and/or white pixels in HSV.
+    Yellow: H in [h_min, h_max] degrees, S >= s_min, V >= v_min.
+    White: S <= s_max and V >= v_min (low saturation, bright)."""
+    hsv = rgb_to_hsv(rgb)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    mask = np.zeros(h.shape, dtype=bool)
+    if yellow:
+        mask |= (h >= yellow_h_min) & (h <= yellow_h_max) & (s >= yellow_s_min) & (v >= yellow_v_min)
+    if white:
+        mask |= (s <= white_s_max) & (v >= white_v_min)
+    return mask
+
+
+def lane_roi_polygon(h: int, w: int, top: float, top_width: float,
+                     bottom_width: float, center: float) -> np.ndarray:
+    """Step 3: the trapezoid (x, y) corners, bottom left first. `top` is the
+    height of its upper side as a fraction of H, the widths are fractions of W
+    and `center` is its middle as a fraction of W."""
+    cx, y_top, y_bot = center * (w - 1), top * (h - 1), h - 1
+    half_t, half_b = top_width * w / 2, bottom_width * w / 2
+    return np.array([[cx - half_b, y_bot], [cx - half_t, y_top],
+                     [cx + half_t, y_top], [cx + half_b, y_bot]], dtype=np.float64)
+
+
+def fit_lane(segments: np.ndarray) -> tuple[float, float] | None:
+    """Step 5: least-squares line x = a y + b through the end points of the
+    segments of one lane. The lanes are steep, so x as a function of y never
+    has an infinite slope. None when the points do not span two rows."""
+    pts = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 2)  # (segment, end, x/y)
+    xs, ys = pts[..., 0].ravel(), pts[..., 1].ravel()
+    if len(ys) < 2 or np.ptp(ys) < 1e-9:
+        return None
+    a, b = np.polyfit(ys, xs, 1)
+    return float(a), float(b)
+
+
+def split_lanes(segs: np.ndarray, min_slope: float, max_slope: float):
+    """Step 5: slope filter and left/right split. In image coordinates (y down)
+    the left lane rises to the right, m = dy/dx < 0, and the right lane has
+    m > 0. Segments with |m| outside [min_slope, max_slope] are dropped, a
+    vertical one (dx = 0) counting as infinitely steep."""
+    segs = np.asarray(segs, dtype=np.float64).reshape(-1, 4)
+    dx, dy = segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = np.where(dx != 0, dy / dx, np.inf * np.where(dy >= 0, 1.0, -1.0))
+    keep = (np.abs(slope) >= min_slope) & (np.abs(slope) <= max_slope)
+    return segs[keep & (slope < 0)], segs[keep & (slope > 0)]
+
+
+def lane_detection(rgb: np.ndarray, show: str = "image",
+                   yellow: bool = True, white: bool = True,
+                   yellow_h_min: float = 30, yellow_h_max: float = 70,
+                   yellow_s_min: float = 0.35, yellow_v_min: float = 100,
+                   white_s_max: float = 0.2, white_v_min: float = 200,
+                   sigma: float = 1.4, canny_low: float = 50, canny_high: float = 150,
+                   roi_top: float = 0.6, roi_top_width: float = 0.2,
+                   roi_bottom_width: float = 1.0, roi_center: float = 0.5,
+                   votes: int = 30, min_length: int = 30, max_gap: int = 20,
+                   min_slope: float = 0.4, max_slope: float = 3.0) -> np.ndarray:
+    """Road lane detection in five steps; see the module docstring.
+
+    show: "threshold" (1, the gray levels of the yellow/white pixels),
+    "edges" (2, Canny of that), "roi" (3, the edges inside the trapezoid, its
+    outline in green), "hough" (4, the PHT segments in red on black), "image"
+    (5, the two fitted lanes in red on the original)."""
+    if show not in ("image", "threshold", "edges", "roi", "hough"):
+        raise OperationError(f"Unknown lane detection view: {show}")
+    if not (yellow or white):
+        raise OperationError("Lane detection needs yellow, white or both.")
+    h, w = rgb.shape[:2]
+    thick = _thickness(h, w)
+
+    mask = lane_color_mask(rgb, yellow, white, yellow_h_min, yellow_h_max, yellow_s_min,
+                           yellow_v_min, white_s_max, white_v_min)
+    gray = luma(rgb) * mask
+    if show == "threshold":
+        return _as_rgb_u8(gray).astype(np.float64)
+
+    edges = canny_edges(gray, sigma, canny_low, canny_high)
+    if show == "edges":
+        return _as_rgb_u8(edges * float(L - 1)).astype(np.float64)
+
+    poly = lane_roi_polygon(h, w, roi_top, roi_top_width, roi_bottom_width, roi_center)
+    inside = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillPoly(inside, [np.round(poly).astype(np.int32)], 1)
+    masked = edges & (inside > 0)
+    if show == "roi":
+        canvas = _as_rgb_u8(masked * float(L - 1))
+        cv2.polylines(canvas, [np.round(poly).astype(np.int32)], True, ROI_COLOR, max(1, thick - 1), cv2.LINE_AA)
+        return canvas.astype(np.float64)
+
+    segs = cv2.HoughLinesP(masked.astype(np.uint8) * 255, 1, np.pi / 180, int(votes),
+                           minLineLength=int(min_length), maxLineGap=int(max_gap))
+    segs = np.zeros((0, 4)) if segs is None else segs.reshape(-1, 4).astype(np.float64)
+    if show == "hough":
+        canvas = np.zeros((h, w, 3), dtype=np.uint8)
+        _draw_segments(canvas, segs, LANE_COLOR, thick)
+        return canvas.astype(np.float64)
+
+    canvas = np.ascontiguousarray(_to_u8(rgb))
+    y_bottom, y_top = h - 1, int(round(roi_top * (h - 1)))
+    for lane in split_lanes(segs, min_slope, max_slope):
+        fit = fit_lane(lane) if len(lane) else None
+        if fit is None:
+            continue
+        a, b = fit
+        _draw_segments(canvas, np.array([a * y_bottom + b, y_bottom, a * y_top + b, y_top]),
+                       LANE_COLOR, thick + 2)
     return canvas.astype(np.float64)

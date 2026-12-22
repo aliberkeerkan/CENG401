@@ -154,6 +154,88 @@ class BandFilterParams(BaseModel):
     n: int = Field(default=2, ge=1, le=8, description="Butterworth order n")
 
 
+class LowHighPassParams(BaseModel):
+    """Eqs. (4-111), (4-116), (4-117) and H_HP = 1 - H_LP (Table 4.6). d0 is a fraction of D_max."""
+
+    d0: float = Field(default=0.1, gt=0, le=1, description="Cutoff D_0 / D_max, Eqs. (4-111), (4-116), (4-117)")
+    kind: Literal["ideal", "butterworth", "gaussian"] = "butterworth"
+    n: int = Field(default=2, ge=1, le=8, description="Butterworth order n")
+    show: Literal["image", "spectrum", "transfer"] = Field(
+        default="image",
+        description="The filtered image, the filtered spectrum log(1 + |H F|), or the transfer function H(u, v)",
+    )
+
+
+class NotchParams(BaseModel):
+    """Notch reject / pass, Eqs. (4-151), (4-152). freq_x and freq_y are offsets from the
+    centre of the centred spectrum, in DFT samples (cycles per image)."""
+
+    freq_x: int = Field(default=20, ge=-256, le=256, description="Notch column offset u0, DFT samples")
+    freq_y: int = Field(default=0, ge=-256, le=256, description="Notch row offset v0, DFT samples")
+    radius: float = Field(default=4, gt=0, le=60, description="Notch radius D_0, DFT samples")
+    kind: Literal["ideal", "butterworth", "gaussian"] = "butterworth"
+    n: int = Field(default=2, ge=1, le=8, description="Butterworth order n")
+    mode: Literal["reject", "pass"] = Field(default="reject", description="Notch reject H_NR or notch pass H_NP")
+    show: Literal["image", "spectrum", "transfer"] = Field(
+        default="image",
+        description="The filtered image, the filtered spectrum, or the notch transfer function",
+    )
+
+    @model_validator(mode="after")
+    def not_dc(self):
+        if self.freq_x == 0 and self.freq_y == 0:
+            raise ValueError("The notch cannot sit on the DC term.")
+        return self
+
+
+class HighBoostParams(BaseModel):
+    """High-boost filter, G&W 4.9, Eqs. (4-131), (4-132): H = 1 + k H_HP. k = 1 is unsharp masking."""
+
+    d0: float = Field(default=0.05, gt=0, le=1, description="Cutoff D_0 / D_max of H_HP")
+    k: float = Field(default=1.5, ge=0, le=10, description="Boost k: the share of the high frequencies added back")
+    kind: Literal["ideal", "butterworth", "gaussian"] = "gaussian"
+    n: int = Field(default=2, ge=1, le=8, description="Butterworth order n")
+    show: Literal["image", "spectrum", "transfer"] = Field(
+        default="image",
+        description="The filtered image, the filtered spectrum log(1 + |H F|), or the transfer function H(u, v)",
+    )
+
+
+class HighFreqEmphasisParams(BaseModel):
+    """High-frequency emphasis, G&W 4.9, Eq. (4-133): H = k1 + k2 H_HP."""
+
+    d0: float = Field(default=0.05, gt=0, le=1, description="Cutoff D_0 / D_max of H_HP")
+    k1: float = Field(default=0.5, ge=0, le=2, description="Low-frequency gain k1 (keeps some low frequencies)")
+    k2: float = Field(default=0.75, ge=0, le=5, description="High-frequency gain k2")
+    kind: Literal["ideal", "butterworth", "gaussian"] = "gaussian"
+    n: int = Field(default=2, ge=1, le=8, description="Butterworth order n")
+    show: Literal["image", "spectrum", "transfer"] = Field(
+        default="image",
+        description="The filtered image, the filtered spectrum log(1 + |H F|), or the transfer function H(u, v)",
+    )
+
+
+class SpectrumParams(BaseModel):
+    """Fourier spectrum (magnitude, log scale) and phase angle, G&W 4.6, Eqs. (4-86), (4-87)."""
+
+    view: Literal["magnitude", "phase"] = Field(default="magnitude", description="log(1 + |F|) or the phase angle")
+
+
+class PeriodicNoiseParams(BaseModel):
+    """Sinusoidal interference, G&W 5.2: eta = A sin(2 pi (u0 x / N + v0 y / M) + phase)."""
+
+    amplitude: float = Field(default=30, ge=0, le=128, description="Amplitude A of the sinusoid")
+    freq_x: int = Field(default=20, ge=-256, le=256, description="Cycles across the width, u0")
+    freq_y: int = Field(default=0, ge=-256, le=256, description="Cycles down the height, v0")
+    phase: float = Field(default=0, ge=-6.2832, le=6.2832, description="Phase offset, radians")
+
+    @model_validator(mode="after")
+    def non_zero_frequency(self):
+        if self.freq_x == 0 and self.freq_y == 0:
+            raise ValueError("Give a non-zero frequency.")
+        return self
+
+
 class WienerParams(BaseModel):
     noise_std: float = Field(
         ge=0, le=128,
@@ -270,6 +352,56 @@ class CornerDetectionParams(BaseModel):
         return v
 
 
+class LaneDetectionParams(BaseModel):
+    """Road lane detection (Bayindir 2025, Sec. 2.6.1), classic methods only.
+
+    HSV yellow/white threshold, Gaussian + Canny, trapezoid ROI, probabilistic
+    Hough, slope filter and a least-squares line per lane. Every field has a
+    default."""
+
+    show: Literal["image", "threshold", "edges", "roi", "hough"] = Field(
+        default="image",
+        description="The result of step 5 (lanes on the image), or the output of step 1 to 4",
+    )
+    # 1: HSV threshold
+    yellow: bool = Field(default=True, description="Keep yellow pixels")
+    white: bool = Field(default=True, description="Keep white pixels")
+    yellow_h_min: float = Field(default=30, ge=0, le=360, description="Yellow: lowest hue, degrees")
+    yellow_h_max: float = Field(default=70, ge=0, le=360, description="Yellow: highest hue, degrees")
+    yellow_s_min: float = Field(default=0.35, ge=0, le=1, description="Yellow: lowest saturation")
+    yellow_v_min: float = Field(default=100, ge=0, le=255, description="Yellow: lowest value")
+    white_s_max: float = Field(default=0.2, ge=0, le=1, description="White: highest saturation")
+    white_v_min: float = Field(default=200, ge=0, le=255, description="White: lowest value")
+    # 2: Gaussian + Canny
+    sigma: float = Field(default=1.4, ge=0, le=5, description="Gaussian sigma before Canny")
+    canny_low: float = Field(default=50, ge=0, le=1000, description="Canny low threshold T_L")
+    canny_high: float = Field(default=150, ge=1, le=1000, description="Canny high threshold T_H")
+    # 3: region of interest, a trapezoid
+    roi_top: float = Field(default=0.6, ge=0, le=0.95, description="Height of the trapezoid's top side, fraction of H from the top")
+    roi_top_width: float = Field(default=0.2, ge=0.01, le=1, description="Width of the top side, fraction of W")
+    roi_bottom_width: float = Field(default=1.0, ge=0.05, le=1, description="Width of the bottom side, fraction of W")
+    roi_center: float = Field(default=0.5, ge=0, le=1, description="Horizontal middle of the trapezoid, fraction of W")
+    # 4: probabilistic Hough
+    votes: int = Field(default=30, ge=1, le=2000, description="Accumulator threshold of the probabilistic Hough")
+    min_length: int = Field(default=30, ge=1, le=4000, description="Shortest segment kept, px")
+    max_gap: int = Field(default=20, ge=0, le=500, description="Largest gap joined inside one segment, px")
+    # 5: slope filter
+    min_slope: float = Field(default=0.4, ge=0, le=20, description="Segments flatter than |dy/dx| = this are dropped")
+    max_slope: float = Field(default=3.0, ge=0.1, le=1000, description="Segments steeper than |dy/dx| = this are dropped")
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if not (self.yellow or self.white):
+            raise ValueError("Lane detection needs yellow, white or both.")
+        if self.yellow_h_min > self.yellow_h_max:
+            raise ValueError("The lowest yellow hue must not exceed the highest.")
+        if self.canny_low >= self.canny_high:
+            raise ValueError("Canny T_L must be smaller than T_H.")
+        if self.min_slope >= self.max_slope:
+            raise ValueError("min_slope must be smaller than max_slope.")
+        return self
+
+
 class KeypointDetectionParams(BaseModel):
     """Classical keypoints: KAZE, AKAZE, ORB, SIFT (OpenCV) or SURF (own Fast-Hessian), no ML.
 
@@ -369,6 +501,7 @@ CHANNEL_OPS = frozenset({
     "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
     "exponential_noise", "gamma_noise", "poisson_noise",
     "band_reject", "band_pass", "wiener", "kalman",
+    "lowpass", "highpass", "notch", "periodic_noise", "high_boost", "high_freq_emphasis",
     "denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
     "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
 })
@@ -517,6 +650,71 @@ class KalmanOp(OpBase):
     params: KalmanParams
 
 
+def _rgb_only_for_views(apply_to: str, show: str) -> None:
+    if apply_to != "rgb" and show != "image":
+        raise ValueError("The spectrum and transfer views work on RGB only.")
+
+
+class LowpassOp(OpBase):
+    type: Literal["lowpass"]
+    params: LowHighPassParams
+
+    @model_validator(mode="after")
+    def views_on_rgb(self):
+        _rgb_only_for_views(self.apply_to, self.params.show)
+        return self
+
+
+class HighpassOp(OpBase):
+    type: Literal["highpass"]
+    params: LowHighPassParams
+
+    @model_validator(mode="after")
+    def views_on_rgb(self):
+        _rgb_only_for_views(self.apply_to, self.params.show)
+        return self
+
+
+class NotchOp(OpBase):
+    type: Literal["notch"]
+    params: NotchParams
+
+    @model_validator(mode="after")
+    def views_on_rgb(self):
+        _rgb_only_for_views(self.apply_to, self.params.show)
+        return self
+
+
+class HighBoostOp(OpBase):
+    type: Literal["high_boost"]
+    params: HighBoostParams
+
+    @model_validator(mode="after")
+    def views_on_rgb(self):
+        _rgb_only_for_views(self.apply_to, self.params.show)
+        return self
+
+
+class HighFreqEmphasisOp(OpBase):
+    type: Literal["high_freq_emphasis"]
+    params: HighFreqEmphasisParams
+
+    @model_validator(mode="after")
+    def views_on_rgb(self):
+        _rgb_only_for_views(self.apply_to, self.params.show)
+        return self
+
+
+class SpectrumOp(OpBase):
+    type: Literal["spectrum"]
+    params: SpectrumParams
+
+
+class PeriodicNoiseOp(OpBase):
+    type: Literal["periodic_noise"]
+    params: PeriodicNoiseParams
+
+
 class SharpenOp(OpBase):
     type: Literal["sharpen"]
     params: SharpenParams
@@ -582,6 +780,11 @@ class KeypointDetectionOp(OpBase):
     params: KeypointDetectionParams
 
 
+class LaneDetectionOp(OpBase):
+    type: Literal["lane_detection"]
+    params: LaneDetectionParams
+
+
 class GrayscaleOp(OpBase):
     type: Literal["grayscale"]
     params: EmptyParams | None = None
@@ -607,8 +810,10 @@ Operation = Annotated[
         BandRejectOp, BandPassOp, WienerOp, KalmanOp,
         DenoiseSaltPepperOp, DenoiseUniformOp, DenoiseQuantizationOp, DenoisePoissonOp,
         DenoiseGaussianOp, DenoiseRayleighOp, DenoiseExponentialOp, DenoiseGammaOp,
-        LineDetectionOp, EdgeDetectionOp, CornerDetectionOp, KeypointDetectionOp,
+        LineDetectionOp, EdgeDetectionOp, CornerDetectionOp, KeypointDetectionOp, LaneDetectionOp,
         ColorSpaceOp, HistogramEqualizationOp, HistogramMatchingOp,
+        LowpassOp, HighpassOp, NotchOp, SpectrumOp, PeriodicNoiseOp,
+        HighBoostOp, HighFreqEmphasisOp,
     ],
     Field(discriminator="type"),
 ]
