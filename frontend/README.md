@@ -24,9 +24,26 @@ networks in Windows Firewall.
 | `src/App.jsx` | UI: upload, tools, original/processed view, history. An Edit / Compare / Camera switch sits above the samples: Compare shows the base image plus up to five tools (A–E), each applied to that image on its own |
 | `src/imageOps.js` | Operations for instant previews: crop (4), resize (5), grayscale (6), brightness (8), contrast stretching, Gaussian blur (10), median (33); histogram statistics (12–14). Same results as the backend |
 | `src/api.js` | API layer. Talks to the FastAPI backend; simulates it in the browser if the backend is not running |
+| `src/recipe.js` | Creates and validates portable JSON experiment recipes: ordered operations and settings, never the image |
+| `src/SiftScaleSpacePanel.jsx` | On-demand educational first-octave Gaussian/DoG sheet; separate from the SIFT detector result and History |
 | `src/App.jsx` (backend-only tools) | Salt & pepper (18), quantization (22), Rayleigh (24), uniform (25), exponential (26), gamma / speckle (20)–(21) and Poisson (19) noise; a Denoise category for salt & pepper, Poisson, quantization and uniform; sharpen (unsharp mask); arithmetic (27), geometric (28) and harmonic (29) mean filters; min (31), max (32), midpoint (34), alpha-trimmed mean (35) and adaptive median (5.4.3) filters; band-reject (40), band-pass (41), Wiener (44) and a 1-D Kalman smoother; an Advanced tools category with line detection (six classic methods chosen from a menu: G&W masks, SHT with a Hough-space view, PHT, LSD, EDLines, Hessian ridges; no ML) and edge detection with five methods chosen from buttons (Sobel, Prewitt, Roberts, LoG, Canny), lane detection (the five steps of Bayındır 2025, §2.6.1, chosen with Show: HSV yellow/white threshold, Gaussian + Canny, trapezoid ROI, probabilistic Hough, slope filter with one least-squares line per lane), Harris–Stephens corner detection and keypoint detection with five methods chosen from buttons (KAZE, AKAZE, ORB — Oriented FAST and Rotated BRIEF, SIFT — Scale-Invariant Feature Transform, SURF; circles show scale, orientation and octave). ORB exposes its pyramid and FAST/score controls; SIFT exposes contrast, edge, sigma and its own three-layer octave default. Line, edge, corner and keypoint detection update the image only when Apply is pressed; Apply again replaces that step. Preview and apply always run on the FastAPI backend — these tools are disabled ("needs backend") when the backend is not connected. Hovering the processed image reads the pixel coordinate and its value. |
 | `src/persist.js` | Keeps the latest uploaded file in IndexedDB, so a session can be restored after a backend restart |
 | `src/styles.css` | Styles (light/dark theme) |
+
+## Experiment recipes
+
+History's **Export recipe** downloads the applied steps and their settings as JSON;
+the image itself is not included. **Import recipe…** validates the file and runs its
+steps through the existing `/process` endpoint before replacing History, so a rejected
+recipe leaves the current History unchanged. Steps that refer to another uploaded
+image are rejected on both export and import because that image is not portable.
+
+## SIFT scale-space preview
+
+With **Advanced tools → Keypoint detection → SIFT** open, **Show scales** requests an
+educational first-octave Gaussian/DoG sheet based on IPOL-SIFT Sections 2 and 3.1.
+It is explicitly not OpenCV SIFT's internal pyramid. The preview runs only on demand,
+does not add a History step, and does not change the detector result.
 
 ## Colour
 
@@ -37,6 +54,17 @@ tools, filters, noise, denoisers and frequency filters have an **Apply to** swit
 and keeps the colour; the formula panel shows how the colour is put back, the history marks
 the step "on Y" / "on V", and the preview of such a step always comes from the backend.
 The Camera tab offers both as well.
+
+## Frequency
+
+The Frequency category has the Fourier spectrum, low-pass, high-pass, high-boost and
+high-frequency emphasis (G&W 4.9, which add the high frequencies back so the tones stay),
+band-reject, band-pass, notch, Wiener and Kalman. The low-pass, high-pass, high-boost,
+high-frequency emphasis and notch tools can show the filtered spectrum or the transfer
+function H(u,v), and the notch can reject or pass. Noise also has periodic noise (a sine
+interference pattern); the notch filter removes it with the same default settings. The
+spectrum, low-pass, high-pass, high-boost, high-frequency emphasis, notch and periodic
+noise tools are in the Edit view only, not in the camera.
 
 ## Histograms
 
@@ -83,7 +111,7 @@ processed frames shown per second) in its top-left corner. `src/Camera.jsx`.
 Only tools that keep up with a live picture are offered: Basic tools (grayscale,
 brightness, contrast, Gaussian blur, sharpen), Noise (all seven models; random noise draws
 a new pattern on every frame), Filters (mean, geometric, harmonic, median, min, max,
-midpoint, window up to 7 x 7), Frequency (Fourier spectrum, low-pass, high-pass, high-boost and high-frequency emphasis (G&W 4.9, which add the high frequencies back so the tones stay), band-reject, band-pass, notch, Wiener and Kalman; the low-pass, high-pass, high-boost, high-frequency emphasis and notch tools can show the filtered spectrum or the transfer function H(u,v), and the notch can reject or pass), Noise also includes periodic noise (a sine interference pattern; the notch filter removes it with the same default settings),
+midpoint, window up to 7 x 7), Frequency (band-reject, band-pass, Wiener and Kalman),
 Denoise (all eight noise-removal tools, with windows up to 7 x 7) and Advanced tools
 (line, lane, edge, corner and keypoint detection with all their methods and views, including the Hough
 space). The open tool runs live; Add to chain
