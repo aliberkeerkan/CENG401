@@ -65,6 +65,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #c99a1a; }
 .status.server .dot { background: #2e9b57; }
 .status.checking .dot { background: var(--muted); }
+.status.outdated .dot { background: #d9822b; }
+button.status { font: inherit; font-size: 0.85rem; cursor: pointer; }
+button.status:hover { border-color: var(--muted); }
 
 .sample-carousel { margin-bottom: 1rem; }
 .sample-carousel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; margin-bottom: 0.55rem; }

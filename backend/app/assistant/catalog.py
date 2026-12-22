@@ -39,6 +39,8 @@ REFERENCES = {
     "wildcat": "Wildcat detail, a well exposed animal photo",
     "diagram": "Diagram, flat graphics",
     "line-railway": "Railway tracks, outdoor photo",
+    "lane-yellow-left": "Highway road with a yellow and a white lane line, outdoor photo",
+    "lane-white-right": "Highway road with white lane lines, outdoor photo",
     "edge-butterfly": "Butterfly, colourful close-up",
     "corner-cube": "Rubik's cube, strong colours",
 }

@@ -57,6 +57,20 @@ export const BUILTIN_SAMPLES = [
     hint: "Two long straight rails · line detection",
   },
   {
+    id: "lane-yellow-left",
+    url: "/samples/lane-yellow-left.jpg",
+    file: "lane-yellow-left.jpg",
+    label: "Road, yellow + white lines",
+    hint: "Highway with a yellow and a white lane line · lane detection",
+  },
+  {
+    id: "lane-white-right",
+    url: "/samples/lane-white-right.jpg",
+    file: "lane-white-right.jpg",
+    label: "Road, white lines",
+    hint: "Highway, white lane lines only · lane detection (turn Yellow off)",
+  },
+  {
     id: "edge-butterfly",
     url: "/samples/edge-butterfly.jpg",
     file: "edge-butterfly.jpg",

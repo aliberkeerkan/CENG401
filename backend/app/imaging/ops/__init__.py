@@ -53,6 +53,13 @@ OPERATIONS: dict[str, OpSpec] = {
     "band_pass": OpSpec(frequency.band_pass),
     "wiener": OpSpec(frequency.wiener),
     "kalman": OpSpec(frequency.kalman),
+    "lowpass": OpSpec(frequency.lowpass),
+    "highpass": OpSpec(frequency.highpass),
+    "notch": OpSpec(frequency.notch),
+    "spectrum": OpSpec(frequency.spectrum),
+    "periodic_noise": OpSpec(noise.periodic),
+    "high_boost": OpSpec(frequency.high_boost),
+    "high_freq_emphasis": OpSpec(frequency.high_freq_emphasis),
     "denoise_salt_pepper": OpSpec(filters.denoise_salt_pepper),
     "denoise_uniform": OpSpec(filters.denoise_uniform),
     "denoise_quantization": OpSpec(filters.denoise_quantization),
@@ -99,7 +106,10 @@ def run_pipeline(rgb: np.ndarray, alpha: np.ndarray | None, operations: list,
             out, a = both[..., :3], both[..., 3]
         else:
             fn = fast_ops.FAST.get(op.type, spec.fn) if fast else spec.fn
-            if fast and accel.use_gpu() and op.type in _gpu_ops():
+            # The GPU filters are band filters only (no show parameter); the
+            # show guard keeps any other view off that path.
+            if (fast and accel.use_gpu() and op.type in _gpu_ops()
+                    and params.get("show", "image") == "image"):
                 fn = _gpu_ops()[op.type]  # the camera's FFT filters on the GPU
             target = getattr(op, "apply_to", "rgb")
             if target == "rgb":

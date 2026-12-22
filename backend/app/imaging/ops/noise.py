@@ -9,6 +9,9 @@ Additive noise (Rayleigh, uniform) is drawn independently for each pixel
 and channel. The random models take an optional seed: with the same seed
 the same noise is produced, so /process and /export return identical
 images; with seed=None every call gives a new noise pattern.
+
+Periodic noise (sinusoidal interference, Section 5.2) is deterministic: it
+is a fixed sine pattern added to every channel, so it takes no seed.
 """
 
 import math
@@ -113,3 +116,22 @@ def poisson(rgb: np.ndarray, kappa: float, seed: int | None = None) -> np.ndarra
     rng = np.random.default_rng(seed)
     k = rng.poisson(kappa * rgb / (L - 1))
     return clip(round_half_up((L - 1) * k / kappa))
+
+
+def periodic(rgb: np.ndarray, amplitude: float, freq_x: float, freq_y: float,
+             phase: float = 0.0) -> np.ndarray:
+    """Gonzalez & Woods Sec. 5.2 (periodic noise): sinusoidal interference
+
+        eta(x, y) = amplitude * sin(2 pi (freq_x x / N + freq_y y / M) + phase),
+
+    with x the column index 0..N-1, y the row index 0..M-1, and N x M the
+    image size. freq_x and freq_y are cycles across the image width and
+    height; integer values keep the pattern exactly periodic in the image.
+    g = f + eta, the same eta added to all three channels. Deterministic,
+    no seed needed.
+    """
+    h, w = rgb.shape[:2]
+    y, x = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    eta = amplitude * np.sin(
+        2 * np.pi * (freq_x * x / w + freq_y * y / h) + phase)
+    return clip(round_half_up(rgb + eta[..., None]))

@@ -3,7 +3,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import {
   upload, uploadSample, uploadFromUrl, processImage, fetchOriginal, exportImage, saveBlob, EXPORT_FORMATS,
-  onStatus, checkBackend, API_URL,
+  onStatus, checkBackend, getBackendOperations, API_URL,
 } from "./api.js";
 import { BUILTIN_SAMPLES } from "./builtinSamples.js";
 import { keepOriginalFile, keptOriginalFile } from "./persist.js";
@@ -168,6 +168,66 @@ const TOOLS = {
       { key: "n", min: 1, max: 8, step: 1, name: "n (Butterworth order)" },
     ],
     describe: "Keeps only the ring that the band-reject filter removes, to show what it takes away, e.g. a periodic pattern. Shown around mid-gray (128 = 0), since the result has no mean.",
+  },
+  lowpass: {
+    label: "Low-pass filter", eq: "4.8", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "d0", min: 0.01, max: 0.6, step: 0.01, name: "D₀ (cutoff / Dmax)" },
+      { key: "n", min: 1, max: 8, step: 1, name: "n (Butterworth order)" },
+    ],
+    describe: "Keeps the frequencies inside radius D₀ and removes the rest, so the image gets smoother. Ideal has a hard edge and rings; Butterworth and Gaussian are smoother.",
+  },
+  highpass: {
+    label: "High-pass filter", eq: "4.9", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "d0", min: 0.01, max: 0.6, step: 0.01, name: "D₀ (cutoff / Dmax)" },
+      { key: "n", min: 1, max: 8, step: 1, name: "n (Butterworth order)" },
+    ],
+    describe: "Removes the low frequencies inside D₀, so edges and fine detail stand out. The result has no mean, so it is shown around mid-gray (128 = 0). Ideal rings; Butterworth and Gaussian are smoother.",
+  },
+  high_boost: {
+    label: "High-boost filter", eq: "4.9", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "d0", min: 0.01, max: 0.6, step: 0.01, name: "D₀ (cutoff / Dmax)" },
+      { key: "k", min: 0, max: 5, step: 0.1, name: "k (boost)" },
+      { key: "n", min: 1, max: 8, step: 1, name: "n (Butterworth order)" },
+    ],
+    describe: "Adds k times the high frequencies back to the image, so edges get sharper while the tones stay. k = 1 is unsharp masking; k above 1 is high-boost.",
+  },
+  high_freq_emphasis: {
+    label: "High-frequency emphasis", eq: "4.9", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "d0", min: 0.01, max: 0.6, step: 0.01, name: "D₀ (cutoff / Dmax)" },
+      { key: "k1", min: 0, max: 2, step: 0.05, name: "k₁ (low-frequency gain)" },
+      { key: "k2", min: 0, max: 5, step: 0.05, name: "k₂ (high-frequency gain)" },
+      { key: "n", min: 1, max: 8, step: 1, name: "n (Butterworth order)" },
+    ],
+    describe: "Keeps k₁ of the low frequencies and boosts the high ones by k₂. Unlike the high-pass, the image keeps its tones; the book follows it with histogram equalization.",
+  },
+  notch: {
+    label: "Notch filter", eq: "4.10", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "freq_x", min: -128, max: 128, step: 1, name: "u₀ (horizontal cycles)" },
+      { key: "freq_y", min: -128, max: 128, step: 1, name: "v₀ (vertical cycles)" },
+      { key: "radius", min: 1, max: 30, step: 1, name: "D₀ (notch radius)" },
+      { key: "n", min: 1, max: 8, step: 1, name: "n (Butterworth order)" },
+    ],
+    describe: "Removes (reject) or keeps (pass) the frequencies around a pair of points (u₀, v₀) and their mirror image. Periodic noise makes two bright dots in the spectrum; the notch removes them. Its default settings match Periodic noise, so adding the noise and then the notch removes it.",
+  },
+  spectrum: {
+    label: "Fourier spectrum", eq: "4.6", heavy: true, backendOnly: true,
+    sliders: [],
+    describe: "Shows the Fourier spectrum of the image's luma, centred: log(1+|F|) for the magnitude, or the phase angle. Bright points are strong periodic patterns; the centre is the average (DC) term.",
+  },
+  periodic_noise: {
+    label: "Periodic noise", eq: "5.2", heavy: true, backendOnly: true,
+    sliders: [
+      { key: "amplitude", min: 0, max: 100, step: 1, name: "A (amplitude)" },
+      { key: "freq_x", min: -128, max: 128, step: 1, name: "u₀ (horizontal cycles)" },
+      { key: "freq_y", min: -128, max: 128, step: 1, name: "v₀ (vertical cycles)" },
+      { key: "phase", min: 0, max: 6.28, step: 0.01, name: "φ (phase)" },
+    ],
+    describe: "Adds a sine wave interference pattern to the image, the same in all colour channels. It shows as a pair of bright dots in the spectrum. Deterministic: there is no seed.",
   },
   wiener: {
     label: "Wiener filter", eq: "44", heavy: true, backendOnly: true,
@@ -346,7 +406,7 @@ const CATEGORIES = [
     id: "noise", label: "Noise",
     tools: [
       "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
-      "exponential_noise", "gamma_noise", "poisson_noise",
+      "exponential_noise", "gamma_noise", "poisson_noise", "periodic_noise",
     ],
   },
   {
@@ -358,7 +418,7 @@ const CATEGORIES = [
   },
   {
     id: "frequency", label: "Frequency domain",
-    tools: ["band_reject", "band_pass", "wiener", "kalman"],
+    tools: ["spectrum", "lowpass", "highpass", "high_boost", "high_freq_emphasis", "band_reject", "band_pass", "notch", "wiener", "kalman"],
   },
   {
     id: "denoise", label: "Denoise",
@@ -649,6 +709,7 @@ const PREVIEW_ON_OPEN = new Set([
   "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
   "exponential_noise", "gamma_noise", "poisson_noise",
   "band_reject", "band_pass", "wiener", "kalman",
+  "lowpass", "highpass", "high_boost", "high_freq_emphasis", "notch", "spectrum", "periodic_noise",
   "denoise_salt_pepper", "denoise_poisson", "denoise_quantization", "denoise_uniform",
   "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
 ]);
@@ -663,6 +724,8 @@ const CHANNEL_TOOLS = new Set([
   "salt_pepper_noise", "quantization_noise", "rayleigh_noise", "uniform_noise",
   "exponential_noise", "gamma_noise", "poisson_noise",
   "band_reject", "band_pass", "wiener", "kalman",
+  // spectrum is not here: it has no "apply to" (it works on the luma only)
+  "lowpass", "highpass", "high_boost", "high_freq_emphasis", "notch", "periodic_noise",
   "denoise_salt_pepper", "denoise_uniform", "denoise_quantization", "denoise_poisson",
   "denoise_gaussian", "denoise_rayleigh", "denoise_exponential", "denoise_gamma",
 ]);
@@ -748,6 +811,13 @@ function defaultParams(tool, img) {
     case "uniform_noise": return { a: -20, b: 20, seed: newSeed() };
     case "band_reject":
     case "band_pass": return { c0: 0.25, width: 0.12, kind: "butterworth", n: 2 };
+    case "lowpass":
+    case "highpass": return { d0: 0.1, kind: "butterworth", n: 2, show: "image" };
+    case "high_boost": return { d0: 0.05, k: 1.5, kind: "gaussian", n: 2, show: "image" };
+    case "high_freq_emphasis": return { d0: 0.05, k1: 0.5, k2: 0.75, kind: "gaussian", n: 2, show: "image" };
+    case "notch": return { freq_x: 20, freq_y: 0, radius: 4, kind: "butterworth", n: 2, mode: "reject", show: "image" };
+    case "spectrum": return { view: "magnitude" };
+    case "periodic_noise": return { amplitude: 30, freq_x: 20, freq_y: 0, phase: 0 };
     case "wiener": return { noise_std: 20 };
     case "kalman": return { q: 4, r: 80 };
     case "denoise_salt_pepper":
@@ -944,6 +1014,57 @@ function formulaTex(tool, params, img) {
       const extra = params.kind === "butterworth" ? `,\\; n=${params.n}` : "";
       return `\\begin{aligned} ${prefix}${hbr}\\\\ D_0&=${c0}\\,D_{\\max},\\; W=${w}\\,D_{\\max}${extra} \\end{aligned}`;
     }
+    case "lowpass":
+    case "highpass": {
+      const prefix = tool === "highpass"
+        ? `H_{\\mathrm{HP}}&=1-H_{\\mathrm{LP}}\\\\ `
+        : "";
+      let hlp;
+      if (params.kind === "ideal") {
+        hlp = `H_{\\mathrm{LP}}&=\\begin{cases}1&D\\le D_0\\\\ 0&D>D_0\\end{cases}`;
+      } else if (params.kind === "gaussian") {
+        hlp = `H_{\\mathrm{LP}}&=\\exp\\!\\bigl(-D^{2}/(2D_0^{2})\\bigr)`;
+      } else {
+        hlp = `H_{\\mathrm{LP}}&=\\bigl(1+(D/D_0)^{2n}\\bigr)^{-1}`;
+      }
+      const extra = params.kind === "butterworth" ? `,\\; n=${params.n}` : "";
+      return `\\begin{aligned} ${prefix}${hlp}\\\\ D_0&=${fmt(params.d0, 2)}\\,D_{\\max}${extra} \\end{aligned}`;
+    }
+    case "high_boost":
+    case "high_freq_emphasis": {
+      // H_LP of the chosen kind (Tables 4.4-4.6), the H_HP = 1 - H_LP that the boost uses
+      const hlp = params.kind === "ideal"
+        ? `H_{\\mathrm{LP}}&=\\begin{cases}1&D\\le D_0\\\\ 0&D>D_0\\end{cases}`
+        : params.kind === "gaussian"
+          ? `H_{\\mathrm{LP}}&=\\exp\\!\\bigl(-D^{2}/(2D_0^{2})\\bigr)`
+          : `H_{\\mathrm{LP}}&=\\bigl(1+(D/D_0)^{2n}\\bigr)^{-1}`;
+      const extra = params.kind === "butterworth" ? `,\\; n=${params.n}` : "";
+      const head = tool === "high_boost"
+        ? `H&=1+k\\,H_{\\mathrm{HP}},\\quad k=${fmt(params.k, 1)}`
+        : `H&=k_1+k_2\\,H_{\\mathrm{HP}},\\quad k_1=${fmt(params.k1, 2)},\\; k_2=${fmt(params.k2, 2)}`;
+      return `\\begin{aligned} ${head}\\\\ H_{\\mathrm{HP}}&=1-H_{\\mathrm{LP}}\\\\ ${hlp}\\\\ D_0&=${fmt(params.d0, 2)}\\,D_{\\max}${extra} \\end{aligned}`;
+    }
+    case "notch": {
+      let hk;
+      if (params.kind === "ideal") {
+        hk = `H_k&=\\begin{cases}0&D_k\\le D_0\\\\ 1&\\text{else}\\end{cases}`;
+      } else if (params.kind === "gaussian") {
+        hk = `H_k&=1-\\exp\\!\\bigl(-D_k^{2}/(2D_0^{2})\\bigr)`;
+      } else {
+        hk = `H_k&=\\bigl(1+(D_0/D_k)^{2n}\\bigr)^{-1}`;
+      }
+      const pass = params.mode === "pass"
+        ? `\\\\ H_{\\mathrm{NP}}&=1-H_{\\mathrm{NR}}`
+        : "";
+      const extra = params.kind === "butterworth" ? `,\\; n=${params.n}` : "";
+      return `\\begin{aligned} ${hk}\\\\ H_{\\mathrm{NR}}&=H_k\\,H_{-k}${pass}\\\\ D_{\\pm k}&=\\sqrt{(u\\mp u_0)^{2}+(v\\mp v_0)^{2}},\\; u_0=${params.freq_x},\\; v_0=${params.freq_y},\\; D_0=${fmt(params.radius, 0)}${extra} \\end{aligned}`;
+    }
+    case "spectrum":
+      return params.view === "phase"
+        ? `\\begin{aligned} R&=\\mathrm{Re}\\,F,\\quad I=\\mathrm{Im}\\,F\\\\ \\varphi&=\\operatorname{atan2}(I,R)\\in[-\\pi,\\pi] \\end{aligned}`
+        : `\\begin{aligned} |F|&=\\sqrt{R^{2}+I^{2}}\\\\ \\text{shown as }&\\log(1+|F|) \\end{aligned}`;
+    case "periodic_noise":
+      return `\\begin{aligned} \\eta(x,y)&=A\\sin\\!\\bigl(2\\pi(u_0x/N+v_0y/M)+\\varphi\\bigr)\\\\ g&=\\mathrm{clip}(f+\\eta)\\\\ A&=${params.amplitude},\\; u_0=${params.freq_x},\\; v_0=${params.freq_y},\\; \\varphi=${fmt(params.phase, 2)} \\end{aligned}`;
     case "wiener":
       return `\\begin{aligned} H_W&=\\frac{S_f}{S_f+S_\\eta},\\quad S_f\\approx\\max\\bigl(|G|^{2}-S_\\eta,0\\bigr)\\\\ S_\\eta&=MN\\sigma_\\eta^{2},\\; \\sigma_\\eta=${params.noise_std} \\end{aligned}`;
     case "kalman":
@@ -1314,6 +1435,24 @@ function baseLabel(op) {
     case "poisson_noise": return `Poisson noise κ = ${p.kappa}`;
     case "band_reject": return `Band-reject filter (${p.kind}) D₀ = ${fmt(p.c0, 2)}, W = ${fmt(p.width, 2)}`;
     case "band_pass": return `Band-pass filter (${p.kind}) D₀ = ${fmt(p.c0, 2)}, W = ${fmt(p.width, 2)}`;
+    case "lowpass":
+    case "highpass": {
+      const view = p.show && p.show !== "image" ? `, ${p.show} view` : "";
+      return `${op.type === "lowpass" ? "Low-pass" : "High-pass"} filter (${p.kind}) D₀ = ${fmt(p.d0, 2)}${view}`;
+    }
+    case "high_boost":
+    case "high_freq_emphasis": {
+      const view = p.show && p.show !== "image" ? `, ${p.show} view` : "";
+      return op.type === "high_boost"
+        ? `High-boost filter (${p.kind}) k = ${fmt(p.k, 1)}, D₀ = ${fmt(p.d0, 2)}${view}`
+        : `High-frequency emphasis (${p.kind}) k₁ = ${fmt(p.k1, 2)}, k₂ = ${fmt(p.k2, 2)}, D₀ = ${fmt(p.d0, 2)}${view}`;
+    }
+    case "notch": {
+      const view = p.show && p.show !== "image" ? `, ${p.show} view` : "";
+      return `Notch ${p.mode === "pass" ? "pass" : "reject"} (${p.kind}) u₀ = ${p.freq_x}, v₀ = ${p.freq_y}, D₀ = ${fmt(p.radius, 0)}${view}`;
+    }
+    case "spectrum": return `Fourier spectrum (${p.view === "phase" ? "phase" : "magnitude"})`;
+    case "periodic_noise": return `Periodic noise A = ${p.amplitude}, u₀ = ${p.freq_x}, v₀ = ${p.freq_y}`;
     case "wiener": return `Wiener filter σ_η = ${p.noise_std}`;
     case "kalman": return `Kalman filter q = ${fmt(p.q, 1)}, r = ${p.r}`;
     case "sharpen": return `Sharpen k = ${fmt(p.amount, 1)}, σ = ${fmt(p.sigma, 1)}`;
@@ -1766,13 +1905,45 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
           </label>
         </>
       )}
-      {(tool === "band_reject" || tool === "band_pass") && (
+      {(tool === "band_reject" || tool === "band_pass" || tool === "lowpass" || tool === "highpass" || tool === "high_boost" || tool === "high_freq_emphasis" || tool === "notch") && (
         <label className="select inline">
-          <span>Transfer function (Table 4.7)</span>
+          <span>Transfer function ({tool.startsWith("band") ? "Table 4.7" : tool === "notch" ? "Eq. 4-151" : "Tables 4.4–4.6"})</span>
           <select value={params.kind} onChange={(e) => setParams({ ...params, kind: e.target.value })}>
             <option value="ideal">Ideal</option>
             <option value="butterworth">Butterworth</option>
             <option value="gaussian">Gaussian</option>
+          </select>
+        </label>
+      )}
+      {(tool === "lowpass" || tool === "highpass" || tool === "high_boost" || tool === "high_freq_emphasis" || tool === "notch") && (params.apply_to || "rgb") === "rgb" && (
+        <label className="select inline">
+          <span>Show</span>
+          <select value={params.show} onChange={(e) => setParams({ ...params, show: e.target.value })}>
+            <option value="image">Filtered image</option>
+            <option value="spectrum">Filtered spectrum log(1+|HF|)</option>
+            <option value="transfer">Transfer function H(u,v)</option>
+          </select>
+        </label>
+      )}
+      {(tool === "lowpass" || tool === "highpass" || tool === "high_boost" || tool === "high_freq_emphasis" || tool === "notch") && (params.apply_to || "rgb") !== "rgb" && (
+        // the backend takes only show "image" when the filter works on Y or V
+        <p className="hint">Spectrum and transfer views work on RGB only, so the filtered image is shown.</p>
+      )}
+      {tool === "notch" && (
+        <label className="select inline">
+          <span>Mode</span>
+          <select value={params.mode} onChange={(e) => setParams({ ...params, mode: e.target.value })}>
+            <option value="reject">Notch reject (remove)</option>
+            <option value="pass">Notch pass (show the interference)</option>
+          </select>
+        </label>
+      )}
+      {tool === "spectrum" && (
+        <label className="select inline">
+          <span>View</span>
+          <select value={params.view} onChange={(e) => setParams({ ...params, view: e.target.value })}>
+            <option value="magnitude">Magnitude log(1+|F|)</option>
+            <option value="phase">Phase angle</option>
           </select>
         </label>
       )}
@@ -1816,13 +1987,14 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
       {CHANNEL_TOOLS.has(tool) && (
         <div className="apply-to">
           <span className="apply-to-label">Apply to</span>
+          {/* switching to Y or V on lowpass/highpass/high-boost/HFE/notch resets show to the image: the spectrum and transfer views are RGB only */}
           <div className="mode-row" role="radiogroup" aria-label="Apply to">
             {Object.entries(APPLY_TO).map(([k, m]) => {
               const on = (params.apply_to || "rgb") === k;
               return (
                 <button key={k} type="button" role="radio" aria-checked={on}
                   className={"mode" + (on ? " on" : "")}
-                  onClick={() => setParams({ ...params, apply_to: k })}>
+                  onClick={() => setParams({ ...params, apply_to: k, ...(k !== "rgb" && ["lowpass", "highpass", "high_boost", "high_freq_emphasis", "notch"].includes(tool) ? { show: "image" } : {}) })}>
                   {m.label}
                 </button>
               );
@@ -1889,7 +2061,17 @@ export default function App() {
   const keepFor = useRef(null);
 
   useEffect(() => onStatus(setBackend), []);
-  useEffect(() => { checkBackend(); }, []);
+  // the operations the running backend reports: a backend started before the
+  // code was updated is "connected" but lacks the newer tools
+  const [backendOps, setBackendOps] = useState(null);
+  const recheckBackend = useCallback(async () => {
+    await checkBackend();
+    setBackendOps(getBackendOperations());
+  }, []);
+  useEffect(() => { recheckBackend(); }, [recheckBackend]);
+  const outdatedTools = backend === "server" && backendOps
+    ? Object.entries(TOOLS).filter(([k, v]) => v.backendOnly && !backendOps.includes(k)).map(([k]) => k)
+    : [];
 
   // keep the session up to date; only images stored on the backend can be
   // restored (in the offline mode they live in this page only). Nothing is
@@ -2338,13 +2520,23 @@ export default function App() {
           <h1>Image Lab</h1>
           <p className="sub">Prototype of the interactive web-based image processing platform</p>
         </div>
-        <span
-          className={"status " + backend}
-          title={backend === "server" ? `Connected to ${API_URL}` : `No backend at ${API_URL}; requests are simulated in the browser`}
+        <button
+          type="button"
+          className={"status " + backend + (outdatedTools.length ? " outdated" : "")}
+          onClick={recheckBackend}
+          title={
+            outdatedTools.length
+              ? `Connected to ${API_URL}, but this backend does not know: ${outdatedTools.map((k) => TOOLS[k].label).join(", ")}. It was probably started before the code was updated: stop it and run it again. Click to check again.`
+              : backend === "server"
+                ? `Connected to ${API_URL} (${backendOps ? backendOps.length : "?"} operations). Click to check again.`
+                : `No backend at ${API_URL}; requests are simulated in the browser. Start it, then click here to check again.`
+          }
         >
           <span className="dot" aria-hidden="true" />
-          {backend === "server" ? "Backend connected" : backend === "checking" ? "Checking backend…" : "Backend offline: simulated in browser"}
-        </span>
+          {outdatedTools.length
+            ? `Backend is outdated: restart it (${outdatedTools.length} tool${outdatedTools.length > 1 ? "s" : ""} missing)`
+            : backend === "server" ? "Backend connected" : backend === "checking" ? "Checking backend…" : "Backend offline: simulated in browser"}
+        </button>
       </header>
 
       <div className="view-row">
@@ -2480,8 +2672,9 @@ export default function App() {
                     <div className="tool-list" role="tablist" aria-label={cat.label}>
                       {cat.tools.map((k) => {
                         const v = TOOLS[k];
-                        const offline = v.backendOnly && backend !== "server";
-                        const note = v.comingSoon ? null : offline ? "needs backend" : null;
+                        const stale = outdatedTools.includes(k);
+                        const offline = (v.backendOnly && backend !== "server") || stale;
+                        const note = v.comingSoon ? null : stale ? "restart the backend" : offline ? "needs backend" : null;
                         return (
                           <button key={k} role="tab" aria-selected={tool === k}
                             disabled={v.comingSoon || offline}

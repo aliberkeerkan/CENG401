@@ -83,7 +83,7 @@ processed frames shown per second) in its top-left corner. `src/Camera.jsx`.
 Only tools that keep up with a live picture are offered: Basic tools (grayscale,
 brightness, contrast, Gaussian blur, sharpen), Noise (all seven models; random noise draws
 a new pattern on every frame), Filters (mean, geometric, harmonic, median, min, max,
-midpoint, window up to 7 x 7), Frequency (band-reject, band-pass, Wiener and Kalman),
+midpoint, window up to 7 x 7), Frequency (Fourier spectrum, low-pass, high-pass, high-boost and high-frequency emphasis (G&W 4.9, which add the high frequencies back so the tones stay), band-reject, band-pass, notch, Wiener and Kalman; the low-pass, high-pass, high-boost, high-frequency emphasis and notch tools can show the filtered spectrum or the transfer function H(u,v), and the notch can reject or pass), Noise also includes periodic noise (a sine interference pattern; the notch filter removes it with the same default settings),
 Denoise (all eight noise-removal tools, with windows up to 7 x 7) and Advanced tools
 (line, lane, edge, corner and keypoint detection with all their methods and views, including the Hough
 space). The open tool runs live; Add to chain
