@@ -9,7 +9,14 @@ CENG401 graduation project. Supervisor: Prof. Dr. Muhammed Fatih Demirci.
 
 ## Run locally
 
-Two terminals:
+One command (starts both, uses `backend/.venv` automatically, Ctrl+C stops both):
+
+```bash
+cd backend
+python main.py          # add --lan for phones on the same Wi-Fi
+```
+
+Or in two terminals:
 
 ```bash
 # terminal 1

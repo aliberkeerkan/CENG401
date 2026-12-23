@@ -12,6 +12,7 @@ import ComparePanel from "./Compare.jsx";
 import CameraPanel from "./Camera.jsx";
 import AssistantPanel, { SparkleIcon, thumbnail } from "./Assistant.jsx";
 import SiftScaleSpacePanel from "./SiftScaleSpacePanel.jsx";
+import SliderField from "./SliderField.jsx";
 import { createRecipe, parseRecipe, MAX_RECIPE_BYTES } from "./recipe.js";
 
 // Tool definitions. `heavy` tools get a short delay before the preview is
@@ -1965,13 +1966,13 @@ function ToolControls({ tool, params, setParams, img, limits = {}, camera = fals
         // no effect at all — disable the slider and say why
         const disabled = tool === "rayleigh_noise" && s.key === "a" && params.zero_mean;
         return (
-          <label className="slider" key={s.key}>
-            <span><span><TexBits text={s.name} /></span><output>{formatSlider(s, params[s.key])}</output></span>
-            <input type="range" min={tool === "edge_detection" && s.key === "sigma" && params.method === "log" ? 0.1 : s.min}
-              max={sliderMax(s)} step={s.step} value={params[s.key]}
-              disabled={disabled}
-              onChange={(e) => setParam(s.key, Number(e.target.value))} />
-          </label>
+          <SliderField key={s.key} name={<TexBits text={s.name} />}
+            value={params[s.key]}
+            min={tool === "edge_detection" && s.key === "sigma" && params.method === "log" ? 0.1 : s.min}
+            max={sliderMax(s)} step={s.step}
+            display={formatSlider(s, params[s.key])}
+            disabled={disabled}
+            onChange={(v) => setParam(s.key, v)} />
         );
       })}
       {(tool === "rayleigh_noise" || tool === "exponential_noise") && (
@@ -2069,6 +2070,13 @@ export default function App() {
     setBackendOps(getBackendOperations());
   }, []);
   useEffect(() => { recheckBackend(); }, [recheckBackend]);
+  // The backend may still be starting when the page opens (python main.py
+  // opens the browser right away): keep asking every 3 s until it answers.
+  useEffect(() => {
+    if (backend === "server") return undefined;
+    const t = setInterval(recheckBackend, 3000);
+    return () => clearInterval(t);
+  }, [backend, recheckBackend]);
   const outdatedTools = backend === "server" && backendOps
     ? Object.entries(TOOLS).filter(([k, v]) => v.backendOnly && !backendOps.includes(k)).map(([k]) => k)
     : [];

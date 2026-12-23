@@ -66,7 +66,7 @@ export const getBackendOperations = () => backendOps;
 export async function checkBackend() {
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1500);
+    const timer = setTimeout(() => ctrl.abort(), 4000);
     const r = await fetch(`${API_URL}/health`, { signal: ctrl.signal });
     clearTimeout(timer);
     const info = r.ok ? await r.json().catch(() => null) : null;
